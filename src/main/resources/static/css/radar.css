@@ -31,6 +31,9 @@ h1 span { color: #6ff3a8; }
 .connection { justify-content: end; gap: 12px; flex-wrap: wrap; }
 .local-label, #connection, .mode { border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font: 11px/1.2 var(--mono); }
 .local-label, .mode { color: var(--muted); }
+.track-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; }
+.track-status[data-confirmed="true"] { color: #ffdc78; background: #302717; border-color: #a2813a; }
+.track-status strong { font-weight: 700; }
 #connection { color: #efc96a; background: #2b251a; }
 #connection[data-state="CONNECTED"] { color: #83f0af; background: #173126; border-color: #2b5942; }
 #connection[data-state="DISCONNECTED"] { color: #ffadb3; background: #302028; border-color: #603742; }

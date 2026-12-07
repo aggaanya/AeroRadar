@@ -26,9 +26,11 @@ export class RadarInteraction {
         canvas.addEventListener("pointercancel", event => this.#cancelPointer(event), {signal});
         canvas.addEventListener("lostpointercapture", event => this.#cancelPointer(event), {signal});
         canvas.addEventListener("click", event => {
+            if (!event.isTrusted || event.button !== 0) return;
             const id = this.#clickCandidate;
             this.#clickCandidate = null;
-            if (id && this.#target(event) === id) this.select(id, event);
+            // The pointer-down hit belongs to this gesture. The next frame may move the aircraft.
+            if (id) this.select(id, event);
         }, {signal});
     }
 
@@ -117,7 +119,7 @@ export class RadarInteraction {
         this.#emit("pointer-up", drag.id, event);
         if (drag.moved) {
             this.#emit("annotation-dragged", drag.id, event);
-        } else {
+        } else if (event.button === 0) {
             this.#clickCandidate = drag.id;
         }
         this.#release(drag.pointerId);

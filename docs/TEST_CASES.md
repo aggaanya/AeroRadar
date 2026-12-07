@@ -1,6 +1,6 @@
 # AeroRadar test plan
 
-The Phase 3 baseline passed all 80 tests before frontend changes. The final Phase 4 clean suite passed 89 tests, with zero failures, errors or skips. The nine new dashboard tests exercise Canvas rendering, local pointer behavior and browser stream handling in installed Chromium on a random port. Interception, pixel grouping, precision timing, circuit breaker and intercepted mutation cases remain planned.
+The Phase 3 baseline passed all 80 tests before frontend changes. Phase 4 shipped with 89 passing tests. The tracking fix adds a tenth Chromium dashboard test, and the current clean suite passes all 90 tests with zero failures, errors or skips. Interception, pixel grouping, precision timing, circuit breaker and intercepted mutation cases remain planned.
 
 ## Environment checks
 
@@ -38,19 +38,20 @@ The [standalone capture](../README.md#observed-websocket-frames) records sequenc
 
 ## Phase 4 Chromium verification
 
-UI-01 through UI-09 all passed. The browser tests drive the real loopback endpoint with deterministic server ticks. The Canvas assertions sample known fixture centers and neighboring pixels. These are application rendering tests. Pixel grouping, automatic target detection and precision timing are covered by later phases.
+UI-01 through UI-10 all passed. The browser tests drive the real loopback endpoint with deterministic server ticks. The Canvas assertions sample known fixture centers and neighboring pixels. These are application rendering tests. Pixel grouping, automatic target detection and precision timing are covered by later phases.
 
 | ID | Requirement | Test and acceptance evidence |
 | --- | --- | --- |
 | UI-01 | Q1-A | Load the dashboard at the root and check all panels, six unique aircraft, local requests, no page errors, background and actual core colors. Advance a server tick and verify the same frame sequence in the browser and green pixels at the updated server position. |
 | UI-02 | Q1-C | Hold the first animation callback in the test while two real WebSocket updates arrive. Restore native scheduling. Sample five solid gray pixels in each of the six cores and green pixels on the later frame. Verify the two queued updates are applied in order after the barrier. |
 | UI-03 | Q1-F prerequisite | Exercise validator and store in Chromium with malformed JSON, malformed and numeric altitude, invalid coordinates, identity, speed and heading, invalid status, duplicates, gaps, bad streams and invalid snapshots. Check a real red error core, immutable accepted state, and subsequent valid recovery. |
-| UI-04 | Q1-D prerequisite | Use trusted Canvas hover, drag 15 CSS pixels horizontally during a live update, confirm separately, and inspect actual browser-relative timestamps. Check that drag release never confirms tracking. |
+| UI-04 | Q1-D prerequisite | Use trusted Canvas hover, drag 15 CSS pixels horizontally during a live update, verify capture is released and tracking remains unconfirmed, then click separately. Verify the confirmed callsign, event-log entry, and real browser-relative timestamps. |
 | UI-05 | Q1-D prerequisite | Cancel an in-flight drag and verify the offset rolls back, pointer capture is released, and no confirmation is recorded. |
 | UI-06 | Q1-C, Q1-D prerequisite | Configure an 800 × 500 logical radar in the server, resize the browser at DPR 2, scroll, and verify letterboxed coordinate round-trips, sampled pixels, pointer hit testing and keyboard roster selection. |
 | UI-07 | Q1-E prerequisite | Advance the browser clock beyond the freshness threshold and confirm amber Canvas pixels with accepted data intact. A genuine subsequent update paints green. |
 | UI-08 | Q1-A, Q1-E prerequisite | Close the native socket and verify one automatic reconnect, a new stream and gray snapshot, old callback suppression, and timer/socket cleanup on page exit during backoff. |
 | UI-09 | Q1-A prerequisite | Fill the 64-frame loading FIFO with real server messages. The next frame triggers recovery. Verify fresh sequence 1, a single managed frame callback during suspension, and the 80-entry diagnostic cap. |
+| UI-10 | Q1-D prerequisite | Press an active Canvas marker, drive real WebSocket updates that move it beyond its former hit area, then release at the original pointer position. Verify the original aircraft is confirmed, another aircraft can be previewed, and the gold ring follows the confirmed aircraft through a later update after the pointer leaves. |
 
 The standalone Maven application was also checked with live ticks. The five [browser screenshots](../README.md#dashboard) show the loading, active, tracking, annotation drag and responsive views. The sessions closed, and Spring Boot logged graceful shutdown.
 

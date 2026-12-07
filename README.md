@@ -6,7 +6,7 @@ AeroRadar is a local Java project for Question 1 of the Frugal Testing AI-Native
 
 ## Current status
 
-Phases 0–4 are complete. The Canvas dashboard receives a gray snapshot before painting active updates. It shows live counts, a keyboard-accessible roster, track details and a bounded event log. The browser preserves the last accepted positions and reconnects after stream failures. The clean suite passed 89 tests, including nine new Chromium dashboard tests. Interception, Fibonacci delays and precision automation are later phases. See the [development roadmap](docs/ROADMAP.md).
+Phases 0–4 are complete. The Canvas dashboard receives a gray snapshot before painting active updates. It shows live counts, a keyboard-accessible roster, track details and a bounded event log. The browser preserves the last accepted positions and reconnects after stream failures. The clean suite passed 90 tests, including ten Chromium dashboard tests. Interception, Fibonacci delays and precision automation are later phases. See the [development roadmap](docs/ROADMAP.md).
 
 ## Dashboard
 
@@ -46,7 +46,7 @@ Run the dashboard browser tests with `mvn "-Dtest=RadarDashboardTest" test`. Run
 mvn spring-boot:run
 ```
 
-Read the port from Tomcat’s startup log and open `http://127.0.0.1:<port>/`. Hover over a marker to inspect it. Drag the marker or its label to move only the annotation. Click the marker or label separately to confirm tracking. Use the callsign buttons to select aircraft by keyboard. Press **Ctrl+C** to stop the application.
+Read the port from Tomcat’s startup log and open `http://127.0.0.1:<port>/`. Hover over a marker to inspect it. Drag the marker or its label to move only the annotation. Click the marker or label separately to confirm tracking. A gold ring follows the tracked aircraft, and Track details shows **Tracking confirmed** with its callsign. Use the callsign buttons to select aircraft by keyboard. Press **Ctrl+C** to stop the application.
 
 For raw frames, connect a standard WebSocket client to `ws://127.0.0.1:<port>/ws/radar`. To choose a fixed free port, run `mvn spring-boot:run "-Dspring-boot.run.arguments=--server.port=9090"`.
 

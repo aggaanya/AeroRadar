@@ -47,7 +47,12 @@
         </section>
         <aside class="sidebar" aria-label="Aircraft and stream information">
             <section class="panel track" aria-labelledby="track-title">
-                <div class="panel-heading"><h2 id="track-title">Track details</h2><span id="track-mode" class="mode">No target</span></div>
+                <div class="panel-heading">
+                    <h2 id="track-title">Track details</h2>
+                    <div id="track-status" class="mode track-status" role="status">
+                        <span id="track-mode">No target</span><strong id="tracked-callsign" hidden></strong>
+                    </div>
+                </div>
                 <p id="empty-details" class="placeholder">Hover over a marker or select a callsign from the roster.</p>
                 <div id="details" hidden>
                     <div class="track-identifier"><strong id="callsign"></strong><span id="aircraft-id" class="mono muted"></span></div>

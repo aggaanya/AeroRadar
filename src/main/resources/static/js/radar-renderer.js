@@ -142,10 +142,14 @@ export class RadarRenderer {
         ctx.lineTo(x + 14 * Math.sin(heading), y - 14 * Math.cos(heading));
         ctx.stroke();
         if (id === interaction.hovered || id === interaction.selected) {
+            const confirmed = id === interaction.selected;
+            ctx.save();
             ctx.beginPath();
-            ctx.arc(x, y, 10, 0, 2 * Math.PI);
-            ctx.strokeStyle = id === interaction.selected ? "#DDFFF2" : "#88C6AF";
+            ctx.arc(x, y, confirmed ? 12 : 10, 0, 2 * Math.PI);
+            ctx.strokeStyle = confirmed ? "#FFDC78" : "#88C6AF";
+            ctx.lineWidth = confirmed ? 3 : 1;
             ctx.stroke();
+            ctx.restore();
         }
         ctx.beginPath();
         ctx.arc(x, y, MARKER_RADIUS, 0, 2 * Math.PI);

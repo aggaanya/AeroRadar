@@ -263,6 +263,8 @@ class RadarDashboardTest {
         assertEquals(15, size("window.radarTestEvents.find(e => e.type === 'annotation-dragged').annotationX"));
         assertEquals(0, size("window.radarTestEvents.find(e => e.type === 'annotation-dragged').annotationY"));
         assertEquals(0, size("window.radarTestEvents.filter(e => e.type === 'confirmation-click').length"));
+        assertEquals(Boolean.FALSE, page.locator("#radar").evaluate("c => c.hasPointerCapture(window.radarTestPointerId)"));
+        assertThat(page.locator("#tracked-callsign")).isHidden();
         assertEquals(GREEN, pixel(liveUpdate));
         assertEquals(liveUpdate, simulation.findById("AR-01").orElseThrow());
 
@@ -270,7 +272,10 @@ class RadarDashboardTest {
         page.mouse().click(moved.get(0).doubleValue(), moved.get(1).doubleValue());
         waitEvent("confirmation-click");
         assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+        assertThat(page.locator("#tracked-callsign")).hasText("AERO01");
+        assertThat(page.locator("#diagnostics")).containsText("Tracking confirmed · AR-01");
         assertThat(page.locator("#aircraft-sequence")).hasText("2");
+        assertEquals(1, size("window.radarTestEvents.filter(e => e.type === 'confirmation-click').length"));
         assertTrue((Boolean) page.evaluate("""
                 () => {
                     const events = window.radarTestEvents;
@@ -281,6 +286,49 @@ class RadarDashboardTest {
                         && click.annotationX === 15 && click.streamId === up.streamId;
                 }
                 """));
+        assertEquals(List.of(), writtenFrames);
+    }
+
+    @Test
+    void confirmsTheAircraftHitOnPressEvenWhenLiveUpdatesMoveItAwayBeforeRelease() throws Exception {
+        open(1440, 960, 1, false, false);
+        ready();
+        AircraftState initial = sessions.advanceTick();
+        painted(2);
+        assertEquals(GREEN, pixel(initial));
+        var pressed = viewport(initial);
+        page.mouse().move(pressed.get(0).doubleValue(), pressed.get(1).doubleValue());
+        page.mouse().down();
+        waitEvent("pointer-down");
+
+        for (int tick = 0; tick < 18; tick++) sessions.advanceTick();
+        painted(20);
+        AircraftState advanced = simulation.findById("AR-01").orElseThrow();
+        assertTrue(viewport(advanced).get(0).doubleValue() - pressed.get(0).doubleValue() > 12);
+        page.mouse().up();
+
+        assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+        assertThat(page.locator("#callsign")).hasText("AERO01");
+        assertEquals(Boolean.FALSE, page.locator("#radar").evaluate("c => c.hasPointerCapture(window.radarTestPointerId)"));
+
+        var other = viewport(simulation.findById("AR-02").orElseThrow());
+        page.mouse().move(other.get(0).doubleValue(), other.get(1).doubleValue());
+        assertThat(page.locator("#callsign")).hasText("AERO02");
+        assertThat(page.locator("#aircraft-id")).containsText("Hover preview");
+        assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+        assertThat(page.locator("#tracked-callsign")).hasText("AERO01");
+
+        page.mouse().move(10, 10);
+        for (int tick = 0; tick < 6; tick++) sessions.advanceTick();
+        painted(26);
+        AircraftState tracked = simulation.findById("AR-01").orElseThrow();
+        assertTrue(tracked.x() > advanced.x());
+        assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+        assertThat(page.locator("#tracked-callsign")).hasText("AERO01");
+        assertThat(page.locator("#callsign")).hasText("AERO01");
+        assertThat(page.locator("#aircraft-sequence")).hasText("26");
+        assertEquals(GREEN, pixel(tracked));
+        assertEquals(List.of(255, 220, 120, 255), pixel(tracked, 0, -12));
         assertEquals(List.of(), writtenFrames);
     }
 
@@ -521,16 +569,21 @@ class RadarDashboardTest {
     }
 
     private List<?> pixel(AircraftState state) {
+        return pixel(state, 0, 0);
+    }
+
+    private List<?> pixel(AircraftState state, int offsetX, int offsetY) {
         return (List<?>) page.locator("#radar").evaluate("""
                 (c, point) => {
                     const r = c.getBoundingClientRect();
                     const scale = Math.min(r.width / point.width, r.height / point.height);
-                    const x = (r.width - point.width * scale) / 2 + point.x * scale;
-                    const y = (r.height - point.height * scale) / 2 + point.y * scale;
+                    const x = (r.width - point.width * scale) / 2 + point.x * scale + point.offsetX;
+                    const y = (r.height - point.height * scale) / 2 + point.y * scale + point.offsetY;
                     return Array.from(c.getContext('2d').getImageData(
                       Math.floor(x * c.width / r.width), Math.floor(y * c.height / r.height), 1, 1).data);
                 }
-                """, geometry(state));
+                """, Map.of("x", state.x(), "y", state.y(), "width", WIDTH, "height", HEIGHT,
+                "offsetX", offsetX, "offsetY", offsetY));
     }
 
     @SuppressWarnings("unchecked")

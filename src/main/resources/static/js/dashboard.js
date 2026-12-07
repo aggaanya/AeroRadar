@@ -67,21 +67,22 @@ export class Dashboard {
             : utcTime(new Date(performance.timeOrigin + stats.lastUpdateAt).toISOString()));
         byId("scope-status").hidden = connection === "CONNECTED" && painted && view.length > 0;
         text("scope-status", view.length ? "Stream interrupted · showing last accepted positions" : "Waiting for aircraft snapshot");
-        const target = view.find(entry => entry.state.aircraftId === (interaction.hovered ?? interaction.selected));
-        this.#details(target, interaction.selected);
+        const tracked = view.find(entry => entry.state.aircraftId === interaction.selected);
+        const hovered = view.find(entry => entry.state.aircraftId === interaction.hovered);
+        this.#details(hovered ?? tracked, tracked);
     }
 
-    #details(entry, selected) {
+    #details(entry, tracked) {
+        byId("track-status").dataset.confirmed = String(Boolean(tracked));
+        text("track-mode", tracked ? "Tracking confirmed" : entry ? "Hovered" : "No target");
+        byId("tracked-callsign").hidden = !tracked;
+        text("tracked-callsign", tracked?.state.callsign ?? "");
         byId("details").hidden = !entry;
         byId("empty-details").hidden = Boolean(entry);
-        if (!entry) {
-            text("track-mode", "No target");
-            return;
-        }
+        if (!entry) return;
         const {state, status, error, acceptedSequence, timestamp} = entry;
-        text("track-mode", state.aircraftId === selected ? "Tracking confirmed" : "Hovered");
         text("callsign", state.callsign);
-        text("aircraft-id", state.aircraftId);
+        text("aircraft-id", tracked && tracked !== entry ? state.aircraftId + " · Hover preview" : state.aircraftId);
         text("altitude", number.format(state.altitude) + " ft");
         text("speed", state.speed + " kt");
         text("heading", String(state.heading).padStart(3, "0") + "°");
@@ -113,7 +114,8 @@ export class Dashboard {
                 event.queuedCount == null ? "" : event.queuedCount + " queued",
                 event.closeCode == null ? "" : "close " + event.closeCode
             ].filter(Boolean);
-            description.textContent = label(event.type.replaceAll("-", " ")) + (details.length ? " · " + details.join(" · ") : "");
+            const title = event.type === "confirmation-click" ? "Tracking confirmed" : label(event.type.replaceAll("-", " "));
+            description.textContent = title + (details.length ? " · " + details.join(" · ") : "");
             item.append(time, description);
             return item;
         }));

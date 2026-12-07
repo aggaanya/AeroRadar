@@ -25,7 +25,7 @@ The Spring Boot root page serves the local dashboard and its ES modules. The pag
 | Grid | `#283848` | 40, 56, 72 |
 | Range rings | `#304E42` | 48, 78, 66 |
 
-Each marker has a solid filled circle with a 5 CSS-pixel radius. Its outer edge can be antialiased, while its interior is opaque. The heading line spans 6–14 CSS pixels from the center. Hover or selection draws a ring with a 10 CSS-pixel radius using a separate color. The renderer paints annotations before marker cores, leaving the cores visible. The marker's hit radius is 12 CSS pixels. The callsign and altitude annotation is a separate hit target with a 30 CSS-pixel height and content-based width. Its preferred top-left position is marker position plus `(14, -29)` and the local user offset. The visible label stays inside the Canvas.
+Each marker has a solid filled circle with a 5 CSS-pixel radius. Its outer edge can be antialiased, while its interior is opaque. The heading line spans 6–14 CSS pixels from the center. Hover draws a thin teal ring at a 10 CSS-pixel radius. A confirmed track has a gold `#FFDC78` ring with a 12 CSS-pixel radius and a 3 CSS-pixel stroke. The renderer paints annotations before marker cores, leaving the cores visible. The marker's hit radius is 12 CSS pixels. The callsign and altitude annotation is a separate hit target with a 30 CSS-pixel height and content-based width. Its preferred top-left position is marker position plus `(14, -29)` and the local user offset. The visible label stays inside the Canvas.
 
 ## Coordinate conversion
 
@@ -50,7 +50,7 @@ Freshness is measured from per-aircraft browser receipt time using `performance.
 
 1. **Hover** over the marker or its annotation to highlight it and inspect its current data. The hover does not replace a confirmed tracking selection.
 2. **Drag** from the marker or annotation with the primary pointer. Movement of at least 3 CSS pixels starts a drag. The offset is measured from the down event in viewport CSS pixels. The marker keeps following backend updates while the pointer is captured to its original aircraft. Release commits the annotation offset. Cancellation or lost capture rolls back the in-flight offset, and a replacement snapshot clears prior interaction state.
-3. **Confirm** with a separate click on the marker or annotation. A drag release cannot confirm. The roster buttons provide a keyboard-accessible selection path. All interactions stay in the browser.
+3. **Confirm** with a separate primary click on the marker or annotation. The pointer-down hit supplies the aircraft ID for a completed click, so a repaint during the gesture can move the aircraft without losing or changing the target. Drag release produces no confirmation. The gold ring and the **Tracking confirmed** badge with the callsign persist when the pointer leaves, when hovering another aircraft, and through normal stream updates. The details can show a hover preview while retaining the confirmed callsign in the badge. The event log records **Tracking confirmed** for the `confirmation-click` diagnostic. The roster provides a keyboard-accessible selection path. All interactions stay in the browser.
 
 ## Diagnostics and future automation
 
