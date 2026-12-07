@@ -1,5 +1,6 @@
 package com.aeroradar.AeroRadar.integration;
 
+import com.aeroradar.AeroRadar.automation.pixel.CanvasPixelDetector;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptedFrame;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptionMode;
 import com.aeroradar.AeroRadar.automation.websocket.DelayedFrame;
@@ -335,6 +336,104 @@ class WebSocketInterceptionTest {
             }
         }
         await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    @Test
+    void detectsTheMovingCoreFromDelayedCanvasPixelsAtDeviceScaleAndAfterScroll() {
+        var viewport = new Browser.NewContextOptions().setViewportSize(1440, 960).setDeviceScaleFactor(2);
+        try (BrowserContext context = browser.newContext(viewport)) {
+            Page page = newObservedPage(context);
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard(), InterceptionMode.FIBONACCI_DELAY)) {
+                assertEquals(200, page.navigate(dashboard().toString()).status());
+                page.addStyleTag(new Page.AddStyleTagOptions().setContent("body { min-height: 1800px; }"));
+                page.evaluate("window.scrollTo(0, 40)");
+                detector.start();
+                route.await(() -> route.statistics().forwarded() == 1, Duration.ofSeconds(5));
+                page.waitForFunction("() => window.phase5SnapshotPixels != null");
+                sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() == 2, Duration.ofSeconds(5));
+                var target = detector.await(Duration.ofSeconds(3));
+                assertTrue(target.containsKey("validatedAt"), target.toString());
+                var mark = CanvasPixelDetector.map(target.get("mark"));
+                var gray = CanvasPixelDetector.map(target.get("loading"));
+                var rect = CanvasPixelDetector.map(target.get("rect"));
+                var paint = CanvasPixelDetector.map(target.get("paint"));
+                assertEquals("green", mark.get("kind"));
+                assertEquals("gray", gray.get("kind"));
+                assertEquals(2, ((Number) paint.get("sequenceNumber")).intValue());
+                assertEquals(2.0, ((Number) rect.get("dpr")).doubleValue());
+                // Only the assertions use independently observed aircraft coordinates.
+                double wireX = ((Number) page.evaluate("window.phase5Aircraft.get('AR-01').x")).doubleValue();
+                assertEquals(wireX, ((Number) target.get("logicalX")).doubleValue(), 1);
+                assertEquals(120, ((Number) target.get("logicalY")).doubleValue(), 1);
+                assertTrue(((Number) mark.get("bx")).doubleValue() > ((Number) gray.get("bx")).doubleValue());
+                page.screenshot(new Page.ScreenshotOptions().setPath(java.nio.file.Path.of("target/pixel-detection.png")));
+                System.out.println("PHASE7 " + target);
+
+                page.evaluate("window.scrollBy(0, 30)");
+                var rescrolled = detector.revalidate(target, Duration.ofSeconds(10));
+                assertTrue(rescrolled.containsKey("validatedAt"), rescrolled.toString());
+                assertEquals(((Number) target.get("y")).doubleValue() - 30,
+                        ((Number) rescrolled.get("y")).doubleValue(), 0.2);
+                assertEquals("STALE_DETECTION", detector.revalidate(target, Duration.ZERO).get("failure"));
+
+                page.setViewportSize(1120, 820);
+                page.waitForFunction("previous => document.querySelector('#radar').width !== previous", rect.get("bw"));
+                assertEquals("OUTDATED_GEOMETRY",
+                        detector.revalidate(rescrolled, Duration.ofSeconds(10)).get("failure"));
+                page.locator("#radar").evaluate("canvas => { canvas.style.display = 'none'; }");
+                assertEquals("ZERO_SIZE_CANVAS", detector.revalidate(target, Duration.ofSeconds(10)).get("failure"));
+                page.locator("#radar").evaluate("canvas => canvas.remove()");
+                assertEquals("MISSING_CANVAS", detector.revalidate(target, Duration.ofSeconds(10)).get("failure"));
+                detector.stop();
+            }
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    @Test
+    void classifiesPixelComponentsAndTimesOutWithoutARealTransition() {
+        try (BrowserContext context = browser.newContext()) {
+            Page page = context.newPage();
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                detector.start();
+                assertEquals("NO_GRAY_TO_ACTIVE_TRANSITION", detector.await(Duration.ofMillis(250)).get("failure"));
+                assertEquals(List.of(true, false, false, true, 15, 20, 2, true), page.evaluate("""
+                        () => {
+                            const canvas = document.createElement('canvas');
+                            canvas.width = 100;
+                            canvas.height = 60;
+                            const ctx = canvas.getContext('2d');
+                            const draw = (x, y, radius, fill) => {
+                                ctx.fillStyle = fill;
+                                ctx.beginPath();
+                                ctx.arc(x, y, radius, 0, 2 * Math.PI);
+                                ctx.fill();
+                            };
+                            draw(15, 20, 5, '#9CA3AF');
+                            draw(36, 40, 5, '#37E58A');
+                            draw(50, 20, 5, '#F5CF45');
+                            draw(62, 20, 5, '#FB5C66');
+                            draw(70, 20, 1, '#37E58A');
+                            draw(82, 40, 5, '#37E58A');
+                            draw(88, 40, 5, '#37E58A');
+                            const pixels = ctx.getImageData(0, 0, 100, 60).data;
+                            const {markers, ambiguous} = radarPixels.clusters(pixels, 100, 60, 1, 1);
+                            const gray = markers.find(marker => marker.kind === 'gray');
+                            return [
+                                radarPixels.color([170, 163, 175, 255], 0, [156, 163, 175]),
+                                radarPixels.color([171, 163, 175, 255], 0, [156, 163, 175]),
+                                radarPixels.color([156, 163, 175, 200], 0, [156, 163, 175]),
+                                !!gray, gray.bx, gray.by, markers.length, ambiguous
+                            ];
+                        }
+                        """));
+                detector.stop();
+            }
+        }
     }
 
     private Page newObservedPage(BrowserContext context) {
