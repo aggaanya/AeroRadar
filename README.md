@@ -6,7 +6,7 @@ AeroRadar is a local Java project for Question 1 of the Frugal Testing AI-Native
 
 ## Current status
 
-Phase 0 environment verification and Phase 1 design are complete. The executable project consists of the Spring Boot starter and two smoke tests. The simulation, WebSocket endpoint, Canvas UI, and automation features are planned. See the [development roadmap](docs/ROADMAP.md).
+Phases 0–2 are complete. The in-memory backend initializes six fictional aircraft and exposes immutable snapshots, lookup, manual ticks, validated updates, and reset. The clean suite passed 66 tests, including the Spring Boot and Playwright smoke tests. Phase 3 will add continuous scheduling and WebSocket streaming. The Canvas UI and browser automation are planned. See the [development roadmap](docs/ROADMAP.md).
 
 ## Technology
 
@@ -16,9 +16,9 @@ Phase 0 environment verification and Phase 1 design are complete. The executable
 - JUnit Jupiter 5.12.2 and Playwright Java 1.52.0 with Chromium 136.0.7103.25
 - HTML5 Canvas, JavaScript and CSS for the planned browser UI
 
-## Proposed architecture
+## Project structure
 
-Spring Boot will stream state for six fictional aircraft to a same-origin Canvas client. The client will validate and paint state on animation frames. Playwright tests will intercept incoming messages, delay or mutate them, sample Canvas pixels, automate pointer input, and record timing and recovery outcomes. The [architecture](docs/ARCHITECTURE.md) shows the data flow and component boundaries.
+Under `com.aeroradar.AeroRadar`, `config` binds settings and the UTC clock, `model` defines aircraft records and the fictional roster, `simulation` owns tick and movement rules, and `validation` and `exception` enforce the state contract. Backend tests in `src/test/java` mirror those packages. See the [architecture](docs/ARCHITECTURE.md) for movement, concurrency, and future streaming.
 
 ## Setup and tests
 
@@ -30,7 +30,7 @@ mvn exec:java "-Dexec.mainClass=com.microsoft.playwright.CLI" "-Dexec.classpathS
 mvn clean test
 ```
 
-Run only browser initialization with `mvn "-Dtest=PlaywrightSmokeTest" test`. Run the Spring Boot starter with `mvn spring-boot:run` and stop it with **Ctrl+C**. See the [environment guide](docs/ENVIRONMENT_SETUP.md) for configuration and troubleshooting.
+Run the backend tests without launching Chromium using `mvn "-Dtest=Aircraft*Test,SimulationConfigurationTest" test`. Run only browser initialization with `mvn "-Dtest=PlaywrightSmokeTest" test`. Start the Spring Boot application with `mvn spring-boot:run` and stop it with **Ctrl+C**. See the [environment guide](docs/ENVIRONMENT_SETUP.md) for tool setup and troubleshooting.
 
 ## Documentation
 

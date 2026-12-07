@@ -1,6 +1,6 @@
 # AeroRadar environment setup
 
-This guide covers the Q1 baseline for the Java build, Spring Boot application context and local Chromium test runtime. The simulation and WebSocket endpoint are planned.
+This guide covers the Java build, Spring Boot context, aircraft simulation tests and local Chromium runtime. WebSocket streaming is planned for Phase 3.
 
 ## Technology stack
 
@@ -46,6 +46,8 @@ mvn clean test
 
 `AeroRadarApplicationTests` verifies that the Spring application context loads.
 
+Run the five Phase 2 backend test classes independently with `mvn "-Dtest=Aircraft*Test,SimulationConfigurationTest" test`.
+
 ## Start and stop the application
 
 ```powershell
@@ -65,7 +67,11 @@ Wait for the `Tomcat started` and `Started AeroRadarApplication` log lines. The 
 | Application startup fails because port 8080 is occupied | Free the port or use `mvn spring-boot:run "-Dspring-boot.run.arguments=--server.port=0"` and read the assigned port from the startup log. |
 | A dependency or plugin download fails | Check Maven Central access and any required Maven proxy or mirror settings. |
 
-## Current Q1 verification
+## Verification through Phase 2
+
+The Phase 2 clean build passed 66 tests on December 7, 2026, with zero failures, errors or skipped tests. The application and tests compiled with release 21. See the [test plan](TEST_CASES.md) for the simulation coverage.
+
+## Phase 1 cleanup verification
 
 On December 7, 2026, `mvn clean test` passed after the cleanup with JDK 25.0.4, Maven 3.9.16, and Java release 21 compilation.
 
@@ -92,4 +98,3 @@ Verified on December 7, 2026 with JDK 25.0.4 and system Maven 3.9.16. The clean 
 A repeat Playwright run with `DEBUG=pw:browser` passed. The Chromium process exited with code 0, and Playwright reported that it finished cleaning up the temporary directories.
 
 `mvn spring-boot:run` started Tomcat on an OS-assigned loopback port because port `8080` was occupied. The standalone app returned HTTP 404 for `/test/health`, confirming the endpoint is scoped to the REST smoke test. Spring Boot logged `Graceful shutdown complete`, and Maven exited with code 0.
-

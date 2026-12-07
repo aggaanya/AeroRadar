@@ -1,12 +1,12 @@
 # AeroRadar development roadmap
 
-Phases 0 and 1 establish the Q1 baseline and design. Phases 2–11 are planned.
+Phases 0–2 are complete. Phase 3 is next, followed by the remaining planned phases.
 
 | Phase | Objective | Deliverables | Dependencies | Acceptance criteria | Planned tests or existing evidence |
 | --- | --- | --- | --- | --- | --- |
 | 0. Environment setup and verification | Prove the Java and test toolchain | Maven build, Spring context check, Playwright smoke check and setup guide | JDK, Maven and local Chromium | Clean Q1 suite passes, application startup and browser cleanup have evidence | ENV-01 to ENV-03, verified |
 | 1. Requirements and system architecture | Specify Q1 boundaries and acceptance | Requirements, architecture, data contract, test plan, roadmap, README and local Git | Phase 0 | Docs agree on protocol, timing, recovery and test status. Clean smoke suite passes. | ENV-01 and ENV-02 rerun, documentation review |
-| 2. Aircraft simulation backend | Generate deterministic fictional state | Aircraft record, validation, fixture, tick-driven simulation and scheduler boundary | Phase 1 data contract | Six aircraft repeat under controlled ticks. Valid updates remain in range and invalid updates preserve state. | SIM-01, SIM-02 |
+| 2. Aircraft simulation backend | Generate deterministic fictional state | Aircraft record, validation, fixture, manual tick operation and Spring configuration | Phase 1 data contract | Six aircraft repeat under controlled ticks. Valid updates remain in range and invalid updates preserve state. | SIM-01 and SIM-02 passed. Clean suite passed 66 tests. |
 | 3. WebSocket streaming | Deliver ordered state over local WebSocket | Endpoint, JSON serializer, session lifecycle, snapshots and updates | Phase 2 model and simulation | A fresh connection receives a complete initial snapshot and contiguous updates. Reconnect recovers from a gap. | WS-01 and server-side ordering checks for WS-02 |
 | 4. Canvas radar frontend | Paint the streamed state and annotation | Static page, WebSocket client, state manager, renderer, pointer handlers and diagnostics | Phase 3 | Six markers paint with gray-to-active transition. Stale and invalid states are distinguishable. | Browser portion of WS-02, fixture checks for PIX-01 and PIX-02 |
 | 5. WebSocket interception | Route actual server frames through the test harness | Browser manager, incoming route and forwarding evidence | Phases 3 and 4 | Test-only route sees and forwards each matching incoming frame to the browser. | WS-03 |

@@ -1,6 +1,6 @@
 # AeroRadar test plan
 
-The environment checks ran after the Q1 cleanup. All other cases below are planned. Each test uses local fixtures and an isolated scenario. Tests that control a clock should drive deadlines and ticks explicitly. Browser tests should synchronize on frames, socket messages or pointer events with bounded timeouts.
+The Phase 2 clean run passed 66 tests with zero failures, errors or skips, including both existing environment smoke tests. SIM-01 and SIM-02 are implemented and passed. Streaming, rendered-pixel, pointer, resilience and WebSocket mutation cases remain planned. Tests use local fixtures and isolate their scenarios.
 
 ## Environment checks
 
@@ -14,11 +14,13 @@ The environment checks ran after the Q1 cleanup. All other cases below are plann
 
 | ID | Requirement | Objective | Preconditions | Steps | Expected result | Acceptance criteria | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| SIM-01 | Q1-A | Validate deterministic six-aircraft simulation | Fixed seed, clock and known roster | Run two simulations across multiple full roster cycles and turn boundaries | Matching state histories with bounded movement | Six unique IDs, fixed order, equal field values at equal ticks, coordinates inside the inset | Planned |
-| SIM-02 | Q1-A, Q1-F | Validate backend field rules | Valid fixture plus single-field invalid variants | Validate boundaries, wrong types, missing fields and invalid identities | Invalid candidates cannot publish aircraft state | Canonical in-range values pass, invalid candidates produce structured errors and preserve the last good state | Planned |
+| SIM-01 | Q1-A | Validate deterministic six-aircraft simulation | Fixed clock, settings and roster | Compare 1,500 ticks of two runs, check wall reflections, then reset and replay the first tick | Matching state histories with bounded movement | Six unique IDs, fixed order, equal field values at equal ticks, coordinates inside the inset | Implemented and passed |
+| SIM-02 | Q1-A, Q1-F | Validate backend field rules and atomic updates | Valid fixture plus invalid field values | Validate bounds, raw altitude strings, missing reference fields, invalid identities and non-finite coordinates. Submit malformed updates with changed coordinates. | Structured diagnostics preserve the rejected value and leave the accepted state intact | Canonical in-range values pass. Rejected candidates preserve the full snapshot and leave the next revision available. | Implemented and passed |
 | WS-01 | Q1-A | Verify standard WebSocket connectivity and stream order | Application on random loopback port | Connect to `/ws/radar`, read the snapshot and wait for updates, then reconnect | Fresh stream IDs and snapshots on distinct connections | Snapshot sequence 1 has six aircraft. Following sequences are contiguous and the new connection restarts at 1. | Planned |
 | WS-02 | Q1-A, Q1-E | Verify duplicate and gap handling | Browser has a valid snapshot and accepted updates | Deliver an older frame, then a frame with a forward gap | Older frame is discarded. The gap initiates resynchronization. | No rollback. A replacement snapshot commits atomically and retired frames have no effect. | Planned |
 | WS-03 | Q1-B | Confirm incoming-only route behavior | Loopback stream and Playwright route installed before navigation | Connect upstream through the route and compare captured and forwarded frames with mutation off | Browser receives actual server frames | Correlate stream IDs and sequence numbers. Incoming frames pass through the test hook exactly once. | Planned |
+
+Phase 2 evidence is in `AircraftStateTest`, `SimulationConfigurationTest`, `AircraftMovementCalculatorTest`, `AircraftSimulationServiceTest`, and `AircraftStateValidatorTest`. These also cover value equality, property binding, configurable loading, monotonic timestamps, concurrent snapshots and ticks, and reset. JSON token coercion and envelope checks are part of the planned streaming boundary.
 
 ## Delay and rendered pixels
 

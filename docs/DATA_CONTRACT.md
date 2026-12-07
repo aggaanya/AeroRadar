@@ -4,7 +4,7 @@
 
 The planned same-origin endpoint is `/ws/radar` on loopback, using standard WebSocket and one UTF-8 JSON object per text message. The server sends one atomic snapshot on connection, then complete single-aircraft updates. The client can reconnect for a fresh snapshot. A connection has no application-level write commands.
 
-Use a 960 × 640 logical radar with marker centers clamped to a 12-unit inset. Start a deterministic clock and six fictional aircraft per simulation run. Each 250 ms tick advances one aircraft in fixed roster order, so each aircraft updates every 1.5 s. Flight paths are fixed functions of seed and tick with deterministic turns at the inset. Displayed speed and heading are synthetic state. Movement can use scenario-defined logical deltas because the canvas has no geographic scale.
+The implemented backend defaults to a 960 × 640 logical radar with a 12-unit inset. Each 250 ms tick advances one fictional aircraft in fixed roster order, so a full roster cycle takes 1.5 s at the planned cadence. The fixed roster and simulation settings provide deterministic starting inputs. The engine uses no random seed. Aircraft reflect off the inset boundaries. See the [movement and clock rules](ARCHITECTURE.md#simulation-configuration-movement-and-time).
 
 | Aircraft ID | Callsign | Start (x, y) | Altitude (ft) | Heading (°) | Speed (kt) |
 | --- | --- | --- | --- | --- | --- |
@@ -15,7 +15,7 @@ Use a 960 × 640 logical radar with marker centers clamped to a 12-unit inset. S
 | AR-05 | AERO05 | (440, 420) | 27000 | 270 | 380 |
 | AR-06 | AERO06 | (760, 420) | 25000 | 315 | 360 |
 
-New connections paint a gray snapshot for at least one rendered frame before showing active updates. The server supplies `LOADING` and then `ACTIVE` for each aircraft in the connection. If updates arrive in a burst, the renderer presents the loading snapshot before painting accepted active updates.
+The backend initializes every aircraft to `LOADING`. With the default 250 ms loading duration, the first aircraft becomes `ACTIVE` on tick 1. Each remaining aircraft changes on its own turn. The planned connection snapshot still starts in gray and the renderer will paint it for at least one frame before presenting active updates.
 
 ## Field definitions
 
@@ -23,16 +23,28 @@ New connections paint a gray snapshot for at least one rendered frame before sho
 | --- | --- | --- |
 | `aircraftId` | JSON string and Java `String`, `AR-01` through `AR-06` | Stable roster identity. The snapshot must contain each ID exactly once. Updates reference an existing ID. |
 | `callsign` | JSON string and Java `String`, fixed `AERO01` through `AERO06` | Display label. Must match the roster entry and remain stable. |
-| `x` | Finite JSON number and Java `double`, 12–948 inclusive | Horizontal logical coordinate increasing rightward. Reject strings, missing values and non-finite results. |
-| `y` | Finite JSON number and Java `double`, 12–628 inclusive | Vertical logical coordinate increasing downward. Apply the same type and finite checks as for `x`. |
+| `x` | Finite JSON number and Java `double`, 12–948 inclusive by default | Horizontal logical coordinate increasing rightward. The maximum is configured width minus 12. Reject strings, missing values and non-finite results. |
+| `y` | Finite JSON number and Java `double`, 12–628 inclusive by default | Vertical logical coordinate increasing downward. The maximum is configured height minus 12. Apply the same type and finite checks as for `x`. |
 | `altitude` | Canonical JSON decimal string, parsed as Java `int`, 0–60000 ft inclusive | Require a full string match against `0\|[1-9][0-9]{0,4}` (the vertical bar denotes alternation), then range-check. |
 | `heading` | Integral JSON number and Java `int`, 0–359° | Require an integer-valued number in range, increasing clockwise from north. |
 | `speed` | Integral JSON number and Java `int`, 0–700 kt | Require an integer-valued number in range. |
-| `status` | Wire string and Java enum, `LOADING` or `ACTIVE` | Require exact enum tokens. A client-local visual state can project stale or invalid data onto the last good position. |
-| `sequenceNumber` | JSON integer and Java `long`, 1–9007199254740991 | Contiguous per connection. Each aircraft inherits the sequence from the envelope of its last accepted update or snapshot. |
+| `status` | Wire string and Java enum, `LOADING` or `ACTIVE` | The enum also names `STALE` and `ERROR` for client diagnostics. Authoritative validation rejects both. |
+| `sequenceNumber` | JSON integer and Java `long`, 1–9007199254740991 | The backend record holds its last accepted simulation revision. The future stream assigns its own contiguous sequence per connection and stamps the payload through the envelope. |
 | `timestamp` | UTC ISO-8601 instant with millisecond precision, Java `Instant` | Authoritative frame production time. Each aircraft inherits the envelope time. Timestamps are nondecreasing within a connection. |
 
 Validate envelope and payload types before parsing or coercing field values. Reject missing values, `null`, fractional altitude, exponent notation, signed forms, whitespace and leading zeros. Reject an altitude sent as a JSON number. A decimal string within the range is converted only after validation. An update replaces accepted state atomically. An invalid field cannot partially change coordinates, altitude, status or accepted metadata. An invalid snapshot is rejected in full.
+
+### Implemented validation boundary
+
+`AircraftUpdate` carries the raw altitude string. The validator parses it only after a full canonical match, checks the range, and produces an `AircraftState` with integer altitude in feet. `AircraftValidationException` exposes an error code, field, original rejected value, and human-readable message. A rejected manual update consumes no simulation revision.
+
+| Raw altitude | Outcome |
+| --- | --- |
+| `"0"`, `"35000"`, `"60000"` | Accept and store integer feet. |
+| `"35000.75"`, `"1e+7"`, `"-100"`, `"035000"`, `" 35000"`, `""`, `null` | Reject with the existing code `INVALID_ALTITUDE_FORMAT`. |
+| `"60001"` | Reject with `ALTITUDE_OUT_OF_RANGE`. |
+
+Phase 3 serialization will map integer feet back to a canonical JSON string and format the UTC envelope timestamp to exactly three fractional digits. The Java record represents validated backend state. Incoming JSON token validation and envelope acceptance are separate protocol work.
 
 ## JSON examples
 
@@ -62,7 +74,7 @@ The examples use one illustrative stream ID. `streamId` is an opaque UUID genera
 ### Loading-to-active transition
 
 ```json
-{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":2,"timestamp":"2026-01-01T00:00:00.250Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":124,"y":120,"altitude":"35000","heading":90,"speed":440,"status":"ACTIVE"}}}
+{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":2,"timestamp":"2026-01-01T00:00:00.250Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":124.4,"y":120,"altitude":"35000","heading":90,"speed":440,"status":"ACTIVE"}}}
 ```
 
 ### Normal position update
@@ -70,15 +82,15 @@ The examples use one illustrative stream ID. `streamId` is an opaque UUID genera
 Sequences 3–7 update the other five aircraft in roster order.
 
 ```json
-{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":8,"timestamp":"2026-01-01T00:00:01.750Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":128,"y":120,"altitude":"35000","heading":90,"speed":440,"status":"ACTIVE"}}}
+{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":8,"timestamp":"2026-01-01T00:00:01.750Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":128.8,"y":120,"altitude":"35000","heading":90,"speed":440,"status":"ACTIVE"}}}
 ```
 
 ### Stale update
 
-A delayed copy of sequence 2 after sequence 8 leaves the accepted position at `(128, 120)`.
+A delayed copy of sequence 2 after sequence 8 leaves the accepted position at `(128.8, 120)`.
 
 ```json
-{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":2,"timestamp":"2026-01-01T00:00:00.250Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":124,"y":120,"altitude":"35000","heading":90,"speed":440,"status":"ACTIVE"}}}
+{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":2,"timestamp":"2026-01-01T00:00:00.250Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":124.4,"y":120,"altitude":"35000","heading":90,"speed":440,"status":"ACTIVE"}}}
 ```
 
 ### Invalid mathematical state
@@ -86,7 +98,7 @@ A delayed copy of sequence 2 after sequence 8 leaves the accepted position at `(
 After valid sequences 9–13, Playwright changes the altitude in sequence 14. A separate test substitutes `"1e+7"` in the same payload.
 
 ```json
-{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":14,"timestamp":"2026-01-01T00:00:03.250Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":132,"y":120,"altitude":"35000.75","heading":90,"speed":440,"status":"ACTIVE"}}}
+{"type":"AIRCRAFT_UPDATE","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":14,"timestamp":"2026-01-01T00:00:03.250Z","payload":{"aircraft":{"aircraftId":"AR-01","callsign":"AERO01","x":133.2,"y":120,"altitude":"35000.75","heading":90,"speed":440,"status":"ACTIVE"}}}
 ```
 
 ### Structured validation error
