@@ -2,7 +2,7 @@
 
 ## Components and data flow
 
-Spring Boot runs the in-memory simulation and serves the native `/ws/radar` endpoint. The Canvas client, interception layer and browser automation in the diagram are planned.
+Spring Boot runs the simulation, serves the dashboard at `/`, and streams aircraft over `/ws/radar`. The test-only interception and precision automation in the diagram are planned.
 
 ```mermaid
 flowchart LR
@@ -14,9 +14,13 @@ flowchart LR
     Config["Loopback WebSocket handler"] --> Order
   end
   subgraph Browser["Browser"]
-    Client["WebSocket client"] --> State["State manager and diagnostics"]
-    State --> Paint["Animation frame manager and radar renderer"]
+    Client["Native WebSocket and reconnect"] --> Validation["Envelope and aircraft validation"]
+    Validation --> State["Accepted aircraft and client diagnostics"]
+    State --> Paint["Snapshot barrier and one animation loop"]
     Paint --> Canvas["Canvas and tracking annotation"]
+    Canvas --> Interaction["Local pointer controller"]
+    Interaction --> Paint
+    State --> Panels["Roster, details and event log"]
   end
   subgraph Tests["Playwright Java test sources"]
     Driver["Browser manager and event loop"] --> Route["Incoming route, mutation and delay"]
@@ -67,6 +71,24 @@ sequenceDiagram
   Note over O,W: Registration and tick publication share a lock. The writer sends independently.
 ```
 
+## Dashboard frame sequence
+
+```mermaid
+sequenceDiagram
+  participant W as WebSocket
+  participant S as State store
+  participant R as Animation loop
+  participant C as Canvas
+  W->>S: Validate and commit sequence-1 snapshot
+  W->>R: Buffer later frames in bounded FIFO
+  R->>C: Draw six gray markers in frame N
+  Note over R,C: Keep gray through a separate rendering opportunity
+  R->>S: Drain FIFO after frame N+1 in order
+  R->>C: Paint latest accepted active positions
+```
+
+The browser loads dimensions, marker inset, tick duration, numeric limits and roster from the read-only `/api/radar/config` endpoint. See the [frontend guide](FRONTEND_GUIDE.md) for module boundaries, CSS and backing-store transforms, hit areas and event fields.
+
 ## Planned Playwright route sequence
 
 ```mermaid
@@ -101,7 +123,7 @@ sequenceDiagram
 - Install `Page.routeWebSocket` before navigation. Call `connectToServer`, register `onMessage` on the server-side route, and enqueue incoming frames for later page-bound sends. The default profile applies from the first frame on each connection. Keep the base delay and cap configurable, with defaults of 1 s and 8 s. Clamp before adding large values so the Fibonacci counter cannot overflow.
 - Keep all Playwright API calls on the browser owner thread. Route callbacks copy frames and return quickly. A scheduled executor may signal that the next deadline has elapsed, but it cannot call Playwright. The owner pumps events through a bounded Playwright condition wait, then drains due frames in order. Recheck the monotonic deadline on wake, preserve receipt order when deadlines coincide or decrease, and record actual forwarding time. Cap the test FIFO at 64 frames per connection and fail explicitly on overflow. Cancel pending signals and invalidate old callbacks on teardown or reconnection. [Playwright Java WebSocketRoute](https://playwright.dev/java/docs/api/class-websocketroute) · [Playwright Java Page API](https://playwright.dev/java/docs/api/class-page)
 - Validate before committing browser state. A malformed payload produces a structured rejection and preserves the last good position, altitude and accepted metadata. Protocol errors resubscribe with a new snapshot. Suppress event callbacks from retired sockets, log errors and keep gray, stale or invalid visuals explicit.
-- A single animation loop reads an immutable view snapshot per paint. The application tracks the state version actually painted. Browser diagnostics can supply that version and geometry; the automation still derives the aircraft location and its visible state from pixels.
+- One animation loop redraws when state, pointer state, dimensions or freshness changes. An actual gray Canvas frame precedes FIFO release on a later frame. The inbound buffer holds at most 64 frames. Overflow closes the old stream and requests a fresh snapshot through the ordinary reconnect policy.
 
 ## Simulation configuration, movement and time
 
@@ -123,7 +145,7 @@ Each call to `advanceTick()` advances global logical time by one configured tick
 
 The injected clock provides production timestamps, truncated to whole milliseconds. The service retains the prior timestamp when the clock moves backward within a run. Equal timestamps are ordered by revision. A reset samples a new initial clock value, so repeating a run with the same settings and clock inputs reproduces the same records. Spring supplies `Clock.systemUTC()`. The streaming scheduler calls the same explicit tick operation.
 
-## Pixel and mouse automation
+## Planned pixel and mouse automation
 
 1. Wait for a fresh `requestAnimationFrame` after a relevant paint and sample `getImageData()` from the backing buffer. Classify opaque pixels within 12 per RGB channel of a marker color in the [data contract](DATA_CONTRACT.md). Use a dark background `#101821`, a grid of `#283848` and light labels `#D8E3EF` so they fall outside the marker ranges. Group adjacent pixels, filter by expected marker area at the current scale, and calculate component centroids. Use isolated fixture positions or associate groups across frames for target identity.
 2. Convert a backing-buffer centroid to viewport CSS pixels using the contemporaneous canvas content rectangle. For a borderless canvas with no rotation or skew, use `left + pixelX / canvas.width * rect.width` and `top + pixelY / canvas.height * rect.height`. Keep border and padding on the wrapper. Invalidate the sample if scrolling, layout, or scaling changes before action. The canvas element reference supplies its geometry and pixels. Aircraft detection uses the sampled color components.
@@ -157,14 +179,13 @@ src/
       validation/      AircraftStateValidator
       exception/       AircraftValidationException
       websocket/       Radar handler, session manager, writer and message records
+      web/             Read-only browser configuration
     resources/
       application.yaml
-      static/         (planned)
+      static/
         index.html
         css/radar.css
-        js/radar.js
-        js/websocket.js
-        js/state.js
+        js/           Application, validation, state, socket, Canvas, interaction and dashboard modules
   test/
     java/com/aeroradar/AeroRadar/
       AeroRadarApplicationTests.java
@@ -182,5 +203,5 @@ src/
         resilience/
         mutation/
         util/
-      integration/    Loopback WebSocket tests
+      integration/    Loopback WebSocket and Chromium dashboard tests
 ```

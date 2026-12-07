@@ -15,7 +15,8 @@ import static com.aeroradar.AeroRadar.model.AircraftState.MAX_SPEED_KNOTS;
 
 public final class AircraftStateValidator {
     public static final long MAX_SEQUENCE_NUMBER = 9_007_199_254_740_991L;
-    private static final int MAX_ALTITUDE_FEET = 60_000;
+    public static final int MAX_ALTITUDE_FEET = 60_000;
+    public static final int MAX_HEADING = 359;
     private static final Pattern CANONICAL_ALTITUDE = Pattern.compile("0|[1-9][0-9]{0,4}");
 
     private final SimulationProperties properties;
@@ -59,7 +60,7 @@ public final class AircraftStateValidator {
         validateCoordinate("x", state.x(), properties.width() - INSET);
         validateCoordinate("y", state.y(), properties.height() - INSET);
         validateAltitudeRange(state.altitude(), state.altitude());
-        validateRange("INVALID_HEADING", "heading", state.heading(), 0, 359);
+        validateRange("INVALID_HEADING", "heading", state.heading(), 0, MAX_HEADING);
         validateRange("INVALID_SPEED", "speed", state.speed(), 0, MAX_SPEED_KNOTS);
         if (state.status() != AircraftStatus.LOADING && state.status() != AircraftStatus.ACTIVE) {
             throw new AircraftValidationException("INVALID_STATUS", "status", state.status(),

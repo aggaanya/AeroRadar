@@ -1,6 +1,6 @@
 # AeroRadar development roadmap
 
-Phases 0–3 are complete. Phase 4 is next, followed by the remaining planned phases.
+Phases 0–4 are complete. Phase 5, Playwright WebSocket Interception, is next.
 
 | Phase | Objective | Deliverables | Dependencies | Acceptance criteria | Planned tests or existing evidence |
 | --- | --- | --- | --- | --- | --- |
@@ -8,7 +8,7 @@ Phases 0–3 are complete. Phase 4 is next, followed by the remaining planned ph
 | 1. Requirements and system architecture | Specify Q1 boundaries and acceptance | Requirements, architecture, data contract, test plan, roadmap, README and local Git | Phase 0 | Docs agree on protocol, timing, recovery and test status. Clean smoke suite passes. | ENV-01 and ENV-02 rerun, documentation review |
 | 2. Aircraft simulation backend | Generate deterministic fictional state | Aircraft record, validation, fixture, manual tick operation and Spring configuration | Phase 1 data contract | Six aircraft repeat under controlled ticks. Valid updates remain in range and invalid updates preserve state. | SIM-01 and SIM-02 passed. Clean suite passed 66 tests. |
 | 3. WebSocket streaming | Deliver ordered state over local WebSocket | Endpoint, shared scheduler, JSON serialization, session lifecycle, bounded queues, snapshots and updates | Phase 2 model and simulation | Fresh sessions receive a complete snapshot and contiguous updates. Reconnection starts from current state and slow transports are isolated. | WS-01 and WS-04 to WS-10 passed. Standalone loopback capture and graceful shutdown verified. |
-| 4. Canvas radar frontend | Paint the streamed state and annotation | Static page, WebSocket client, state manager, renderer, pointer handlers and diagnostics | Phase 3 | Six markers paint with gray-to-active transition. Stale and invalid states are distinguishable. | Browser portion of WS-02, fixture checks for PIX-01 and PIX-02 |
+| 4. Canvas radar frontend | Paint the streamed state and annotation | Static dashboard, browser WebSocket client, state store, renderer, pointer handlers and diagnostics | Phase 3 | Six markers are visible, gray appears before active green, invalid states are preserved and diagnosed, and drag and reconnect work. | UI-01 to UI-09 passed. Live screenshots and graceful shutdown verified. |
 | 5. WebSocket interception | Route actual server frames through the test harness | Browser manager, incoming route and forwarding evidence | Phases 3 and 4 | Test-only route sees and forwards each matching incoming frame to the browser. | WS-03 |
 | 6. Fibonacci network delays | Model variable delivery delays without blocking browser events | Configurable sequence, bounded FIFO scheduler and delay report | Phase 5 | Correct delay sequence and cap. FIFO order holds during bursts and browser events keep flowing. | DEL-01 to DEL-03 |
 | 7. Pixel-based aircraft detection | Locate painted aircraft and identify loading-to-active changes | Animation-frame sampler, RGB grouping, centroids and coordinate utility | Phases 4 and 6 | Actual pixel evidence identifies aircraft and converts scaled coordinates accurately. | PIX-01 to PIX-03 |

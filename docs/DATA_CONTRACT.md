@@ -15,7 +15,7 @@ The implemented backend defaults to a 960 × 640 logical radar with a 12-unit in
 | AR-05 | AERO05 | (440, 420) | 27000 | 270 | 380 |
 | AR-06 | AERO06 | (760, 420) | 25000 | 315 | 360 |
 
-The backend initializes every aircraft to `LOADING`. With the default 250 ms loading duration, the first aircraft becomes `ACTIVE` on tick 1. Each remaining aircraft changes on its own turn. The connection snapshot contains the latest accepted position, altitude, heading and speed for all six aircraft and presents them as `LOADING` for the new client. Later updates carry the authoritative status without changing simulation state on connection. The planned renderer will paint the gray snapshot for at least one frame before presenting active updates.
+The backend initializes every aircraft to `LOADING`. With the default 250 ms loading duration, the first aircraft becomes `ACTIVE` on tick 1. Each remaining aircraft changes on its own turn. The connection snapshot contains the latest accepted position, altitude, heading and speed for all six aircraft and presents them as `LOADING` for the new client. Later updates carry the authoritative status. The browser draws the gray snapshot before it releases queued updates.
 
 ## Field definitions
 
@@ -44,7 +44,7 @@ Validate envelope and payload types before parsing or coercing field values. Rej
 | `"35000.75"`, `"1e+7"`, `"-100"`, `"035000"`, `" 35000"`, `""`, `null` | Reject with the existing code `INVALID_ALTITUDE_FORMAT`. |
 | `"60001"` | Reject with `ALTITUDE_OUT_OF_RANGE`. |
 
-The wire mapper writes integer feet as a canonical JSON string and sends exactly the payload fields listed below. The envelope supplies sequence and timestamp. JSON token validation and acceptance of incoming server frames by the browser are planned for Phase 4 and later tests.
+The wire mapper writes integer feet as a canonical JSON string. The browser checks that the JSON token is a string, verifies the entire decimal representation, then compares its value with the altitude limit. It reads configured bounds, numeric limits and the fixed roster from the read-only `/api/radar/config` endpoint.
 
 ## JSON examples
 
@@ -122,3 +122,5 @@ Malformed frames whose identity cannot be read produce local diagnostics with un
 Each intercepted incoming frame receives a due time based on monotonic receipt time and its assigned delay. Drain eligible frames from the head of a per-connection FIFO, preserving arrival order on ties or unequal schedules. Held frames retain their original due times. Record actual forwarding time separately from the configured delay.
 
 The server disconnects overloaded clients with code 1013 when it can still send a close frame. A client that reconnects gets a new stream ID and sequence 1 from the current simulation. Pending frames from the retired connection are discarded. The server does not reset or replay the simulation.
+
+The browser counts frames on receipt, including during the snapshot barrier. It reports old frames as ignored and rejects an invalid snapshot atomically. An identified invalid update projects `ERROR` onto the last accepted aircraft record. An unidentified failure is reported in the event log without marking a healthy aircraft. The structured `radar:diagnostic` event includes the code, field, rejected value, attempted sequence and action. See [client freshness and recovery](FRONTEND_GUIDE.md#rendering-and-connection-lifecycle).

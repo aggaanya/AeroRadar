@@ -54,7 +54,7 @@ Run the five Phase 2 backend test classes independently with `mvn "-Dtest=Aircra
 mvn spring-boot:run
 ```
 
-Wait for the `Tomcat started` and `Started AeroRadarApplication` log lines. The server binds to `127.0.0.1` on an OS-assigned port by default. Read the port from the log and connect a local WebSocket client to `/ws/radar`. Press **Ctrl+C** in the same console to initiate shutdown and wait for the process to exit.
+Wait for the `Tomcat started` and `Started AeroRadarApplication` log lines. The server binds to `127.0.0.1` on an OS-assigned port by default. Read the port from the log and open `http://127.0.0.1:<port>/` in the browser. For direct streaming checks, connect a local WebSocket client to `/ws/radar`. Press **Ctrl+C** in the same console to initiate shutdown and wait for the process to exit.
 
 ## Troubleshooting
 

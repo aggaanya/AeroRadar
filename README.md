@@ -2,11 +2,17 @@
 
 **Real-Time Air Traffic Simulation and Resilient Automation Testing Framework**
 
-AeroRadar is a local Java project for Question 1 of the Frugal Testing AI-Native Software Engineer Intern assignment. Its objective is to automate precise browser interactions against an aircraft radar rendered from a deliberately delayed WebSocket stream. The proposed tests use rendered pixel evidence, measure click timing, recover from transient display failures, and verify that malformed altitude strings cannot corrupt accepted state.
+AeroRadar is a local Java project for Question 1 of the Frugal Testing AI-Native Software Engineer Intern assignment. It combines a deterministic aircraft simulation, native WebSocket streaming, and a Canvas dashboard. The dashboard displays six fictional aircraft and supports local hover, annotation drag, and confirmed tracking.
 
 ## Current status
 
-Phases 0–3 are complete. The backend streams six fictional aircraft over a native WebSocket. One scheduler advances the shared simulation, and each connection receives a fresh snapshot followed by ordered updates. The clean Maven suite passed 80 tests with zero failures, errors, or skips. The Canvas UI and browser automation are planned. See the [development roadmap](docs/ROADMAP.md).
+Phases 0–4 are complete. The Canvas dashboard receives a gray snapshot before painting active updates. It shows live counts, a keyboard-accessible roster, track details and a bounded event log. The browser preserves the last accepted positions and reconnects after stream failures. The clean suite passed 89 tests, including nine new Chromium dashboard tests. Interception, Fibonacci delays and precision automation are later phases. See the [development roadmap](docs/ROADMAP.md).
+
+## Dashboard
+
+![Active six-aircraft Canvas dashboard](docs/screenshots/02-active.png)
+
+Live Chromium captures from the standalone application show the [initial loading frame](docs/screenshots/01-loading.png), [confirmed track](docs/screenshots/03-tracking.png), [dragged annotation](docs/screenshots/04-annotation-drag.png), and [responsive layout](docs/screenshots/05-responsive.png).
 
 ## Technology
 
@@ -14,11 +20,13 @@ Phases 0–3 are complete. The backend streams six fictional aircraft over a nat
 - System Maven 3.9.16
 - Spring Boot 3.5.0 with Spring Web and Spring WebSocket
 - JUnit Jupiter 5.12.2 and Playwright Java 1.52.0 with Chromium 136.0.7103.25
-- HTML5 Canvas, JavaScript and CSS for the planned browser UI
+- HTML5 Canvas, native JavaScript modules, and CSS
 
 ## Project structure
 
 Under `com.aeroradar.AeroRadar`, `config` binds settings and registers the endpoint, `model` defines aircraft records and the roster, and `simulation` owns tick and movement rules. `validation` and `exception` enforce the state contract. `websocket` maps state to JSON and owns ordered, bounded session delivery. The [architecture](docs/ARCHITECTURE.md) describes the ordering lock, writer limits, and reconnection.
+
+`src/main/resources/static` contains the dashboard HTML, CSS and browser modules. The `web` package exposes read-only simulation settings for the client. See the [frontend guide](docs/FRONTEND_GUIDE.md) for rendering, geometry, interactions and diagnostics.
 
 ## Setup and tests
 
@@ -30,15 +38,17 @@ mvn exec:java "-Dexec.mainClass=com.microsoft.playwright.CLI" "-Dexec.classpathS
 mvn clean test
 ```
 
-Run the streaming tests without Chromium using `mvn "-Dtest=Radar*Test,SimulationSchedulerTest,AutomaticRadarStreamingTest" test`. They use actual loopback connections on OS-assigned ports and controlled transports for backpressure. Run only browser initialization with `mvn "-Dtest=PlaywrightSmokeTest" test`. See the [environment guide](docs/ENVIRONMENT_SETUP.md) for troubleshooting.
+Run the dashboard browser tests with `mvn "-Dtest=RadarDashboardTest" test`. Run the streaming tests without Chromium using `mvn "-Dtest=RadarWebSocketIntegrationTest,RadarSessionManagerTest,RadarMessageSerializationTest,SimulationSchedulerTest,AutomaticRadarStreamingTest" test`. See the [environment guide](docs/ENVIRONMENT_SETUP.md) for troubleshooting.
 
-## Connect a local WebSocket client
+## Open the dashboard
 
 ```powershell
 mvn spring-boot:run
 ```
 
-Read the port from Tomcat’s startup log. Open `ws://127.0.0.1:<port>/ws/radar` or `ws://localhost:<port>/ws/radar` in a standard WebSocket client and read frames. To choose a fixed free port, run `mvn spring-boot:run "-Dspring-boot.run.arguments=--server.port=9090"`. Press **Ctrl+C** to stop the application.
+Read the port from Tomcat’s startup log and open `http://127.0.0.1:<port>/`. Hover over a marker to inspect it. Drag the marker or its label to move only the annotation. Click the marker or label separately to confirm tracking. Use the callsign buttons to select aircraft by keyboard. Press **Ctrl+C** to stop the application.
+
+For raw frames, connect a standard WebSocket client to `ws://127.0.0.1:<port>/ws/radar`. To choose a fixed free port, run `mvn spring-boot:run "-Dspring-boot.run.arguments=--server.port=9090"`.
 
 ### Observed WebSocket frames
 
@@ -67,6 +77,7 @@ These three frames were captured using a local .NET `ClientWebSocket` against a 
 
 - [Requirements and acceptance criteria](docs/REQUIREMENTS.md)
 - [Architecture and proposed package structure](docs/ARCHITECTURE.md)
+- [Frontend guide](docs/FRONTEND_GUIDE.md)
 - [Data contract and JSON examples](docs/DATA_CONTRACT.md)
 - [Test cases and implementation status](docs/TEST_CASES.md)
 - [Development roadmap](docs/ROADMAP.md)

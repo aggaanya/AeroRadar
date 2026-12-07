@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>AeroRadar | Real-Time Air Traffic Simulation</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/css/radar.css">
+    <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+    <div class="shell topbar-inner">
+        <div class="brand">
+            <span class="brand-mark" aria-hidden="true"><i></i></span>
+            <div><h1>Aero<span>Radar</span></h1><p>Real-Time Air Traffic Simulation</p></div>
+        </div>
+        <div class="connection">
+            <span class="local-label">Fictional · Local simulation</span>
+            <output id="connection" data-state="CONNECTING" aria-live="polite">Connecting</output>
+            <button id="reconnect" type="button" hidden>Reconnect</button>
+        </div>
+    </div>
+</header>
+<main class="shell">
+    <section class="overview" aria-labelledby="overview-title">
+        <h2 id="overview-title">Airspace overview</h2>
+        <dl class="stats">
+            <div><dt>Total aircraft</dt><dd id="total">—</dd></div>
+            <div><dt><i class="dot active"></i>Active</dt><dd id="active">—</dd></div>
+            <div><dt><i class="dot loading"></i>Loading</dt><dd id="loading">—</dd></div>
+            <div><dt><i class="dot stale"></i>Stale</dt><dd id="stale">—</dd></div>
+            <div><dt><i class="dot error"></i>Validation errors</dt><dd id="errors">—</dd></div>
+        </dl>
+    </section>
+    <div class="workspace">
+        <section class="panel scope" aria-labelledby="scope-title">
+            <div class="panel-heading">
+                <h2 id="scope-title">Radar scope</h2><span id="dimensions" class="mono muted"></span>
+            </div>
+            <div class="canvas-wrap">
+                <canvas id="radar" aria-label="Aircraft radar. Use the aircraft roster for keyboard selection.">Aircraft radar. The aircraft roster provides a text view.</canvas>
+                <p id="scope-status" role="status">Waiting for aircraft snapshot</p>
+            </div>
+            <div class="scope-footer">Hover to inspect <span>·</span> Drag to move a label <span>·</span> Click to confirm tracking</div>
+        </section>
+        <aside class="sidebar" aria-label="Aircraft and stream information">
+            <section class="panel track" aria-labelledby="track-title">
+                <div class="panel-heading"><h2 id="track-title">Track details</h2><span id="track-mode" class="mode">No target</span></div>
+                <p id="empty-details" class="placeholder">Hover over a marker or select a callsign from the roster.</p>
+                <div id="details" hidden>
+                    <div class="track-identifier"><strong id="callsign"></strong><span id="aircraft-id" class="mono muted"></span></div>
+                    <dl class="details-grid">
+                        <div><dt>Altitude</dt><dd id="altitude"></dd></div>
+                        <div><dt>Speed</dt><dd id="speed"></dd></div>
+                        <div><dt>Heading</dt><dd id="heading"></dd></div>
+                        <div><dt>Status</dt><dd id="aircraft-status"></dd></div>
+                        <div><dt>Grid X</dt><dd id="coordinate-x"></dd></div>
+                        <div><dt>Grid Y</dt><dd id="coordinate-y"></dd></div>
+                        <div><dt>Accepted sequence</dt><dd id="aircraft-sequence"></dd></div>
+                        <div><dt>State timestamp (UTC)</dt><dd id="aircraft-time"></dd></div>
+                    </dl>
+                </div>
+            </section>
+            <section class="panel roster" aria-labelledby="roster-title">
+                <div class="panel-heading"><h2 id="roster-title">Aircraft roster</h2></div>
+                <table aria-labelledby="roster-title">
+                    <thead><tr><th scope="col">Callsign</th><th scope="col">Altitude</th><th scope="col">Status</th></tr></thead>
+                    <tbody id="roster"></tbody>
+                </table>
+            </section>
+            <section class="panel stream" aria-labelledby="stream-title">
+                <div class="panel-heading"><h2 id="stream-title">Stream status</h2></div>
+                <dl class="details-grid">
+                    <div><dt>Last received sequence</dt><dd id="sequence">—</dd></div>
+                    <div><dt>Received messages</dt><dd id="received">0</dd></div>
+                    <div><dt>Rejected messages</dt><dd id="rejected">0</dd></div>
+                    <div><dt>Reconnections</dt><dd id="reconnections">0</dd></div>
+                    <div class="wide"><dt>Last update received (UTC)</dt><dd id="updated">—</dd></div>
+                </dl>
+            </section>
+        </aside>
+    </div>
+    <section class="panel diagnostics" aria-labelledby="diagnostics-title">
+        <div class="panel-heading"><h2 id="diagnostics-title">Event log</h2><span id="diagnostic-count" class="mono muted">0 events</span></div>
+        <ol id="diagnostics" aria-label="Most recent diagnostic events"></ol>
+    </section>
+</main>
+</body>
+</html>
