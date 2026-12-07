@@ -1,0 +1,51 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+
+### VS Code ###
+.vscode/
+
+# Logs, test output and local browser installations
+*.log
+logs/
+test-results/
+playwright-report/
+.cache/
+ms-playwright/
+.local-browsers/
+
+# Local credentials and private key material
+.env
+.env.*
+!.env.example
+.aws/
+credentials.json
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
