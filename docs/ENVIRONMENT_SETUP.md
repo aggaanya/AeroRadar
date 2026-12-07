@@ -1,6 +1,6 @@
 # AeroRadar environment setup
 
-This guide covers the Java build, Spring Boot context, aircraft simulation tests and local Chromium runtime. WebSocket streaming is planned for Phase 3.
+This guide covers the Java build, Spring Boot context, simulation, streaming tests and local Chromium runtime.
 
 ## Technology stack
 
@@ -54,7 +54,7 @@ Run the five Phase 2 backend test classes independently with `mvn "-Dtest=Aircra
 mvn spring-boot:run
 ```
 
-Wait for the `Tomcat started` and `Started AeroRadarApplication` log lines. The default HTTP port is `8080`. Press **Ctrl+C** in the same console to initiate shutdown and wait for the process to exit.
+Wait for the `Tomcat started` and `Started AeroRadarApplication` log lines. The server binds to `127.0.0.1` on an OS-assigned port by default. Read the port from the log and connect a local WebSocket client to `/ws/radar`. Press **Ctrl+C** in the same console to initiate shutdown and wait for the process to exit.
 
 ## Troubleshooting
 
@@ -64,10 +64,10 @@ Wait for the `Tomcat started` and `Started AeroRadarApplication` log lines. The 
 | `mvnw.cmd` fails with a Guice initialization error | Run the commands with system `mvn` 3.9.16. |
 | Playwright cannot find Chromium | Run the Chromium installation command with the same Windows account and `PLAYWRIGHT_BROWSERS_PATH` setting as the tests. A redirected `LOCALAPPDATA` can change the default browser cache location. |
 | `Unable to establish loopback connection` or `Permission denied: connect` | Run local server checks from a Windows session that permits loopback connections. |
-| Application startup fails because port 8080 is occupied | Free the port or use `mvn spring-boot:run "-Dspring-boot.run.arguments=--server.port=0"` and read the assigned port from the startup log. |
+| Startup fails on a manually selected port | Remove the `server.port` override to use an OS-assigned port, or choose a free port. |
 | A dependency or plugin download fails | Check Maven Central access and any required Maven proxy or mirror settings. |
 
-## Verification through Phase 2
+## Phase 2 regression baseline
 
 The Phase 2 clean build passed 66 tests on December 7, 2026, with zero failures, errors or skipped tests. The application and tests compiled with release 21. See the [test plan](TEST_CASES.md) for the simulation coverage.
 

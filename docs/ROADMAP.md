@@ -1,13 +1,13 @@
 # AeroRadar development roadmap
 
-Phases 0–2 are complete. Phase 3 is next, followed by the remaining planned phases.
+Phases 0–3 are complete. Phase 4 is next, followed by the remaining planned phases.
 
 | Phase | Objective | Deliverables | Dependencies | Acceptance criteria | Planned tests or existing evidence |
 | --- | --- | --- | --- | --- | --- |
 | 0. Environment setup and verification | Prove the Java and test toolchain | Maven build, Spring context check, Playwright smoke check and setup guide | JDK, Maven and local Chromium | Clean Q1 suite passes, application startup and browser cleanup have evidence | ENV-01 to ENV-03, verified |
 | 1. Requirements and system architecture | Specify Q1 boundaries and acceptance | Requirements, architecture, data contract, test plan, roadmap, README and local Git | Phase 0 | Docs agree on protocol, timing, recovery and test status. Clean smoke suite passes. | ENV-01 and ENV-02 rerun, documentation review |
 | 2. Aircraft simulation backend | Generate deterministic fictional state | Aircraft record, validation, fixture, manual tick operation and Spring configuration | Phase 1 data contract | Six aircraft repeat under controlled ticks. Valid updates remain in range and invalid updates preserve state. | SIM-01 and SIM-02 passed. Clean suite passed 66 tests. |
-| 3. WebSocket streaming | Deliver ordered state over local WebSocket | Endpoint, JSON serializer, session lifecycle, snapshots and updates | Phase 2 model and simulation | A fresh connection receives a complete initial snapshot and contiguous updates. Reconnect recovers from a gap. | WS-01 and server-side ordering checks for WS-02 |
+| 3. WebSocket streaming | Deliver ordered state over local WebSocket | Endpoint, shared scheduler, JSON serialization, session lifecycle, bounded queues, snapshots and updates | Phase 2 model and simulation | Fresh sessions receive a complete snapshot and contiguous updates. Reconnection starts from current state and slow transports are isolated. | WS-01 and WS-04 to WS-10 passed. Standalone loopback capture and graceful shutdown verified. |
 | 4. Canvas radar frontend | Paint the streamed state and annotation | Static page, WebSocket client, state manager, renderer, pointer handlers and diagnostics | Phase 3 | Six markers paint with gray-to-active transition. Stale and invalid states are distinguishable. | Browser portion of WS-02, fixture checks for PIX-01 and PIX-02 |
 | 5. WebSocket interception | Route actual server frames through the test harness | Browser manager, incoming route and forwarding evidence | Phases 3 and 4 | Test-only route sees and forwards each matching incoming frame to the browser. | WS-03 |
 | 6. Fibonacci network delays | Model variable delivery delays without blocking browser events | Configurable sequence, bounded FIFO scheduler and delay report | Phase 5 | Correct delay sequence and cap. FIFO order holds during bursts and browser events keep flowing. | DEL-01 to DEL-03 |

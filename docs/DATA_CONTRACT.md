@@ -2,7 +2,7 @@
 
 ## Transport and deterministic fixture
 
-The planned same-origin endpoint is `/ws/radar` on loopback, using standard WebSocket and one UTF-8 JSON object per text message. The server sends one atomic snapshot on connection, then complete single-aircraft updates. The client can reconnect for a fresh snapshot. A connection has no application-level write commands.
+The same-origin endpoint is `/ws/radar` on loopback. Each standard WebSocket text message carries one UTF-8 JSON object. The server sends one atomic snapshot on connection, then complete single-aircraft updates from the shared scheduler. Clients can reconnect for a fresh snapshot. The endpoint is read-only and closes application writes with code 1008.
 
 The implemented backend defaults to a 960 × 640 logical radar with a 12-unit inset. Each 250 ms tick advances one fictional aircraft in fixed roster order, so a full roster cycle takes 1.5 s at the planned cadence. The fixed roster and simulation settings provide deterministic starting inputs. The engine uses no random seed. Aircraft reflect off the inset boundaries. See the [movement and clock rules](ARCHITECTURE.md#simulation-configuration-movement-and-time).
 
@@ -15,7 +15,7 @@ The implemented backend defaults to a 960 × 640 logical radar with a 12-unit in
 | AR-05 | AERO05 | (440, 420) | 27000 | 270 | 380 |
 | AR-06 | AERO06 | (760, 420) | 25000 | 315 | 360 |
 
-The backend initializes every aircraft to `LOADING`. With the default 250 ms loading duration, the first aircraft becomes `ACTIVE` on tick 1. Each remaining aircraft changes on its own turn. The planned connection snapshot still starts in gray and the renderer will paint it for at least one frame before presenting active updates.
+The backend initializes every aircraft to `LOADING`. With the default 250 ms loading duration, the first aircraft becomes `ACTIVE` on tick 1. Each remaining aircraft changes on its own turn. The connection snapshot contains the latest accepted position, altitude, heading and speed for all six aircraft and presents them as `LOADING` for the new client. Later updates carry the authoritative status without changing simulation state on connection. The planned renderer will paint the gray snapshot for at least one frame before presenting active updates.
 
 ## Field definitions
 
@@ -29,8 +29,8 @@ The backend initializes every aircraft to `LOADING`. With the default 250 ms loa
 | `heading` | Integral JSON number and Java `int`, 0–359° | Require an integer-valued number in range, increasing clockwise from north. |
 | `speed` | Integral JSON number and Java `int`, 0–700 kt | Require an integer-valued number in range. |
 | `status` | Wire string and Java enum, `LOADING` or `ACTIVE` | The enum also names `STALE` and `ERROR` for client diagnostics. Authoritative validation rejects both. |
-| `sequenceNumber` | JSON integer and Java `long`, 1–9007199254740991 | The backend record holds its last accepted simulation revision. The future stream assigns its own contiguous sequence per connection and stamps the payload through the envelope. |
-| `timestamp` | UTC ISO-8601 instant with millisecond precision, Java `Instant` | Authoritative frame production time. Each aircraft inherits the envelope time. Timestamps are nondecreasing within a connection. |
+| `sequenceNumber` | JSON integer and Java `long`, 1–9007199254740991 | The backend record holds its last accepted simulation revision. The stream assigns a contiguous sequence per connection. Snapshot sequence is always 1. |
+| `timestamp` | UTC ISO-8601 string with exactly three fractional digits | An update uses the committed aircraft state timestamp. A snapshot uses the latest accepted timestamp among its six records. Equal timestamps are allowed. A transmission timestamp is outside the wire contract. |
 
 Validate envelope and payload types before parsing or coercing field values. Reject missing values, `null`, fractional altitude, exponent notation, signed forms, whitespace and leading zeros. Reject an altitude sent as a JSON number. A decimal string within the range is converted only after validation. An update replaces accepted state atomically. An invalid field cannot partially change coordinates, altitude, status or accepted metadata. An invalid snapshot is rejected in full.
 
@@ -44,13 +44,13 @@ Validate envelope and payload types before parsing or coercing field values. Rej
 | `"35000.75"`, `"1e+7"`, `"-100"`, `"035000"`, `" 35000"`, `""`, `null` | Reject with the existing code `INVALID_ALTITUDE_FORMAT`. |
 | `"60001"` | Reject with `ALTITUDE_OUT_OF_RANGE`. |
 
-Phase 3 serialization will map integer feet back to a canonical JSON string and format the UTC envelope timestamp to exactly three fractional digits. The Java record represents validated backend state. Incoming JSON token validation and envelope acceptance are separate protocol work.
+The wire mapper writes integer feet as a canonical JSON string and sends exactly the payload fields listed below. The envelope supplies sequence and timestamp. JSON token validation and acceptance of incoming server frames by the browser are planned for Phase 4 and later tests.
 
 ## JSON examples
 
 ### Initial snapshot
 
-The examples use one illustrative stream ID. `streamId` is an opaque UUID generated for each connection. `type` is one of `SNAPSHOT`, `AIRCRAFT_UPDATE` or `VALIDATION_ERROR`.
+The examples use one illustrative stream ID. `streamId` is an opaque UUID generated for each connection. `type` is one of `SNAPSHOT`, `AIRCRAFT_UPDATE` or `VALIDATION_ERROR`. See the [standalone capture](../README.md#observed-websocket-frames) for actual frames.
 
 ```json
 {
@@ -103,7 +103,7 @@ After valid sequences 9–13, Playwright changes the altitude in sequence 14. A 
 
 ### Structured validation error
 
-The browser emits this diagnostic locally for the rejected frame. Its sequence and timestamp identify the rejected envelope. The server can send the same error shape as a sequenced `VALIDATION_ERROR` frame for an invalid generated candidate, using the error envelope's own sequence and timestamp. The browser records that diagnostic without applying any aircraft state.
+The following example illustrates a planned browser diagnostic for a mutated frame. Its sequence and timestamp identify the rejected envelope. For a rejected simulation tick, the server currently sends this same payload shape with its own transport sequence and the latest accepted timestamp. When the validation exception cannot identify an aircraft or a prior transport sequence, those correlation fields are `null`. A server error frame advances only the transport sequence. No simulation revision or aircraft state changes.
 
 ```json
 {"type":"VALIDATION_ERROR","streamId":"fd93a9a2-1d19-4a70-945f-8dae351fa315","sequenceNumber":14,"timestamp":"2026-01-01T00:00:03.250Z","payload":{"code":"INVALID_ALTITUDE_FORMAT","aircraftId":"AR-01","field":"altitude","receivedValue":"35000.75","lastAcceptedSequenceNumber":8}}
@@ -120,3 +120,5 @@ Malformed frames whose identity cannot be read produce local diagnostics with un
 5. Use gray `#9CA3AF` for loading, green `#37E58A` for active, yellow `#F5CF45` after 12 s without an accepted update to that aircraft, and red `#FB5C66` for a rejected aircraft update. The stale timeout is a proposed default, above the delay cap plus normal simulation cadence. A disconnected stream can be marked stale immediately. A valid update clears stale or invalid status. When both apply, show red until valid state returns or a replacement snapshot commits.
 
 Each intercepted incoming frame receives a due time based on monotonic receipt time and its assigned delay. Drain eligible frames from the head of a per-connection FIFO, preserving arrival order on ties or unequal schedules. Held frames retain their original due times. Record actual forwarding time separately from the configured delay.
+
+The server disconnects overloaded clients with code 1013 when it can still send a close frame. A client that reconnects gets a new stream ID and sequence 1 from the current simulation. Pending frames from the retired connection are discarded. The server does not reset or replay the simulation.

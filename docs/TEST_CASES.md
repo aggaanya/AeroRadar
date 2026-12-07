@@ -1,6 +1,6 @@
 # AeroRadar test plan
 
-The Phase 2 clean run passed 66 tests with zero failures, errors or skips, including both existing environment smoke tests. SIM-01 and SIM-02 are implemented and passed. Streaming, rendered-pixel, pointer, resilience and WebSocket mutation cases remain planned. Tests use local fixtures and isolate their scenarios.
+The Phase 2 baseline passed 66 tests, including both environment smoke tests. The targeted Phase 3 run passed 14 streaming and scheduler tests. The final `mvn clean test` passed all 80 tests with zero failures, errors or skips, including all 66 regression tests. Canvas, interception, pointer, circuit breaker and WebSocket mutation cases remain planned.
 
 ## Environment checks
 
@@ -16,11 +16,25 @@ The Phase 2 clean run passed 66 tests with zero failures, errors or skips, inclu
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SIM-01 | Q1-A | Validate deterministic six-aircraft simulation | Fixed clock, settings and roster | Compare 1,500 ticks of two runs, check wall reflections, then reset and replay the first tick | Matching state histories with bounded movement | Six unique IDs, fixed order, equal field values at equal ticks, coordinates inside the inset | Implemented and passed |
 | SIM-02 | Q1-A, Q1-F | Validate backend field rules and atomic updates | Valid fixture plus invalid field values | Validate bounds, raw altitude strings, missing reference fields, invalid identities and non-finite coordinates. Submit malformed updates with changed coordinates. | Structured diagnostics preserve the rejected value and leave the accepted state intact | Canonical in-range values pass. Rejected candidates preserve the full snapshot and leave the next revision available. | Implemented and passed |
-| WS-01 | Q1-A | Verify standard WebSocket connectivity and stream order | Application on random loopback port | Connect to `/ws/radar`, read the snapshot and wait for updates, then reconnect | Fresh stream IDs and snapshots on distinct connections | Snapshot sequence 1 has six aircraft. Following sequences are contiguous and the new connection restarts at 1. | Planned |
+| WS-01 | Q1-A | Verify standard WebSocket connectivity and stream order | Application on random loopback port | Connect to `/ws/radar` on each supported alias, read the snapshot, step through a full roster, then reconnect | Fresh stream IDs and snapshots on distinct connections | Sequence 1 contains the six loading aircraft. Contiguous updates carry active state and reconnect resumes current positions at sequence 1. | Implemented and passed |
 | WS-02 | Q1-A, Q1-E | Verify duplicate and gap handling | Browser has a valid snapshot and accepted updates | Deliver an older frame, then a frame with a forward gap | Older frame is discarded. The gap initiates resynchronization. | No rollback. A replacement snapshot commits atomically and retired frames have no effect. | Planned |
 | WS-03 | Q1-B | Confirm incoming-only route behavior | Loopback stream and Playwright route installed before navigation | Connect upstream through the route and compare captured and forwarded frames with mutation off | Browser receives actual server frames | Correlate stream IDs and sequence numbers. Incoming frames pass through the test hook exactly once. | Planned |
 
-Phase 2 evidence is in `AircraftStateTest`, `SimulationConfigurationTest`, `AircraftMovementCalculatorTest`, `AircraftSimulationServiceTest`, and `AircraftStateValidatorTest`. These also cover value equality, property binding, configurable loading, monotonic timestamps, concurrent snapshots and ticks, and reset. JSON token coercion and envelope checks are part of the planned streaming boundary.
+Phase 2 evidence is in `AircraftStateTest`, `SimulationConfigurationTest`, `AircraftMovementCalculatorTest`, `AircraftSimulationServiceTest`, and `AircraftStateValidatorTest`. These also cover value equality, property binding, configurable loading, monotonic timestamps, concurrent snapshots and ticks, and reset.
+
+## Phase 3 streaming verification
+
+| ID | Requirement | Objective and setup | Steps and acceptance evidence | Status |
+| --- | --- | --- | --- | --- |
+| WS-04 | Q1-A | Verify JSON framing and canonical string altitude with known state | Serialize snapshot and update records. Check exact keys and type, independent transport numbering, three-digit UTC timestamps, and literal string altitudes. | Implemented and passed |
+| WS-05 | Q1-A | Verify shared scheduled and manual ticks | Capture the configured fixed-delay task, inject a failure, run it again, and verify shutdown. On a random-port server, receive consecutive automatic updates. In a separate context disable scheduling and drive explicit ticks. | Implemented and passed |
+| WS-06 | Q1-A | Reproduce both registration and tick races using latches | Pause after the tick commits or after snapshot capture. Start the competing operation. Verify snapshot first, an already-committed update in the snapshot, and a subsequent update delivered exactly once. | Implemented and passed |
+| WS-07 | Q1-A | Check multiple sessions and reconnect | Register sessions concurrently and compare updates for staggered clients. Check distinct IDs and sequence counters, then disconnect one client and reconnect to the latest snapshot while the other continues. | Implemented and passed |
+| WS-08 | Q1-A | Check server backpressure and teardown with controlled transport | Block one writer, fill a two-frame queue, and verify close 1013 while a healthy writer continues. Confirm discarded frames are not sent, writer slots remain bounded, send failures close the failed session, and shutdown releases writers. | Implemented and passed |
+| WS-09 | Q1-A, Q1-F transport prerequisite | Verify structured errors preserve simulation revisions | Force a generated tick validation error, check its sequenced error payload, then commit the next valid update. Browser-side mutation remains a separate test. | Implemented and passed |
+| WS-10 | Q1-A | Verify loopback endpoint origin and read-only policy | Accept a same-origin upgrade, reject a cross-origin upgrade with HTTP 403, and close a client application write with 1008. | Implemented and passed |
+
+The [standalone capture](../README.md#observed-websocket-frames) records sequence 1 with six aircraft, sequences 2 and 3 with active updates and string altitudes, normal client closure, and graceful application shutdown.
 
 ## Delay and rendered pixels
 

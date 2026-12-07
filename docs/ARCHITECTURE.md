@@ -2,15 +2,16 @@
 
 ## Components and data flow
 
-Spring Boot wires the in-memory aircraft simulator. The diagram shows how the planned scheduler, same-origin WebSocket, Canvas client, and test harness will connect to it in later phases.
+Spring Boot runs the in-memory simulation and serves the native `/ws/radar` endpoint. The Canvas client, interception layer and browser automation in the diagram are planned.
 
 ```mermaid
 flowchart LR
   subgraph Server["Spring Boot on loopback"]
     Tick["Single simulation scheduler"] --> Sim["Aircraft model and simulation service"]
     Sim --> Validate["State validation and immutable snapshots"]
-    Validate --> Stream["WebSocket handler and JSON serialization"]
-    Config["WebSocket configuration"] --> Stream
+    Validate --> Order["Snapshot and tick ordering boundary"]
+    Order --> Stream["Bounded per-session FIFO and JSON writer"]
+    Config["Loopback WebSocket handler"] --> Order
   end
   subgraph Browser["Browser"]
     Client["WebSocket client"] --> State["State manager and diagnostics"]
@@ -35,11 +36,38 @@ flowchart LR
 
 | Layer | Component responsibilities |
 | --- | --- |
-| Backend | The implemented model, fixture, validator, and simulation service provide immutable aircraft states and one bounded movement step per explicit tick. In Phase 3, the scheduler will drive ticks and the WebSocket handler will register `/ws/radar`, assign per-session metadata, serialize JSON, and manage clients. |
+| Backend | The model, fixture, validator, and simulation service provide immutable aircraft state. One scheduler drives the simulation. The WebSocket handler manages the connection lifecycle, and the session manager orders snapshot registration, ticks and publication. Each connection has its own bounded writer and transport sequence. |
 | Frontend | The WebSocket client checks connection generation and reconnects on protocol errors. The state manager validates incoming messages and maintains the last accepted state. The animation frame manager schedules Canvas paints and records paint generation, sequence and geometry. The renderer draws markers and annotations. The interaction handler maintains hover, pointer capture, tracking offset and confirmation evidence. Diagnostics expose errors, readiness and frame metadata. |
 | Automation | The browser manager owns Playwright, browser, context and page. The incoming route applies test-only mutations and schedules Fibonacci delivery. Pixel and coordinate utilities derive interaction points. The mouse controller records outcomes through browser timing instrumentation. A circuit breaker yields recovery decisions. Reports correlate frame, aircraft, attempt, delay and timing records. |
 
-## WebSocket sequence
+## WebSocket configuration and lifecycle
+
+The server defaults to `127.0.0.1` on an OS-assigned HTTP port. Set `server.port` to use a chosen port. Connect to `ws://localhost:<port>/ws/radar` or `ws://127.0.0.1:<port>/ws/radar`. The handshake checks that the remote address is loopback and the requested host is one of those aliases. Spring enforces same-origin for clients that send an Origin header. Standard WebSocket clients may omit it. [Spring WebSocket allowed origins](https://docs.spring.io/spring-framework/reference/web/websocket/server.html#websocket-server-allowed-origins)
+
+The single Spring lifecycle scheduler starts at application startup and advances the shared simulation even when there are no clients. A single executor schedules the next tick after the previous tick completes, using the configured tick duration (250 ms by default). It logs a failed tick and keeps scheduling. Set `aeroradar.simulation.scheduling-enabled=false` to disable the automatic task. Deterministic tests invoke `RadarSessionManager.advanceTick()` to exercise the same publish boundary. On shutdown the scheduler stops, sessions are marked going away, and writers clean up.
+
+## Snapshot and update sequence
+
+```mermaid
+sequenceDiagram
+  participant C as Local WebSocket client
+  participant H as Radar WebSocket handler
+  participant O as Session manager ordering lock
+  participant S as Simulation
+  participant W as Per-session FIFO writer
+  C->>H: Upgrade /ws/radar
+  H->>O: Register session
+  O->>S: Capture atomic snapshot
+  O->>W: Enqueue SNAPSHOT at sequence 1
+  W-->>C: Send snapshot text frame
+  O->>S: Advance one tick
+  S-->>O: Committed aircraft state
+  O->>W: Enqueue AIRCRAFT_UPDATE at sequence 2
+  W-->>C: Send update text frame
+  Note over O,W: Registration and tick publication share a lock. The writer sends independently.
+```
+
+## Planned Playwright route sequence
 
 ```mermaid
 sequenceDiagram
@@ -66,7 +94,10 @@ sequenceDiagram
 ## Concurrency and failure boundaries
 
 - The service synchronizes lookup, snapshot, tick, manual update, and reset on one monitor. It validates the complete candidate before replacing one state. A snapshot copies the six entries in roster order and returns an immutable list of immutable records. Reset replaces the entire roster together with its tick cursor, elapsed time and initial revision.
-- In Phase 3, capture the snapshot and subscribe for updates as one ordered operation so the first delta follows the snapshot. Use one ordered sender per socket and bound pending output. Close slow sessions on overflow so they can reconnect for a snapshot. Perform network I/O outside the simulation lock.
+- The session manager serializes snapshot capture, snapshot enqueue and registration under the same lock that covers simulation commit and publishing updates. If a tick wins the lock, its result is already in the fresh snapshot. If registration wins, the update is enqueued after the snapshot. Use this boundary for streaming writes. The writers perform network I/O on separate threads, with neither the simulation lock nor the ordering lock held by the writer.
+- Each connection has one writer and defaults to a FIFO of 64 pending messages plus one possible in-flight send. The server defaults to 16 writer slots, including writers that are closing. Settings are `aeroradar.websocket.queue-capacity`, `max-sessions`, and `send-timeout` under the same prefix. Tomcat’s blocking send and peer-close wait default to 2 seconds in this app. The writer owns all application sends and socket closes for its connection. [Tomcat WebSocket timeout settings](https://tomcat.apache.org/tomcat-10.1-doc/web-socket-howto.html)
+- A full queue retires the connection and clears its pending frames. The writer then closes with code 1013, subject to the in-flight send completing or timing out. If the transport has already failed, the peer can see an abnormal close. Other writers and the scheduler keep running. A normal close or a transport failure also discards pending work. A new connection receives a fresh snapshot and its own sequence. That reset applies to the transport, while global simulation state continues.
+- Backpressure here means the server cannot send to a transport fast enough. A later Playwright route can receive frames promptly and hold them in its own queue without producing server-side network backpressure.
 - Install `Page.routeWebSocket` before navigation. Call `connectToServer`, register `onMessage` on the server-side route, and enqueue incoming frames for later page-bound sends. The default profile applies from the first frame on each connection. Keep the base delay and cap configurable, with defaults of 1 s and 8 s. Clamp before adding large values so the Fibonacci counter cannot overflow.
 - Keep all Playwright API calls on the browser owner thread. Route callbacks copy frames and return quickly. A scheduled executor may signal that the next deadline has elapsed, but it cannot call Playwright. The owner pumps events through a bounded Playwright condition wait, then drains due frames in order. Recheck the monotonic deadline on wake, preserve receipt order when deadlines coincide or decrease, and record actual forwarding time. Cap the test FIFO at 64 frames per connection and fail explicitly on overflow. Cancel pending signals and invalidate old callbacks on teardown or reconnection. [Playwright Java WebSocketRoute](https://playwright.dev/java/docs/api/class-websocketroute) · [Playwright Java Page API](https://playwright.dev/java/docs/api/class-page)
 - Validate before committing browser state. A malformed payload produces a structured rejection and preserves the last good position, altitude and accepted metadata. Protocol errors resubscribe with a new snapshot. Suppress event callbacks from retired sockets, log errors and keep gray, stale or invalid visuals explicit.
@@ -90,7 +121,7 @@ When a step reaches an inset wall, reflect the overshoot and flip the matching d
 
 Each call to `advanceTick()` advances global logical time by one configured tick and visits the next roster entry. At default cadence each aircraft moves once every six calls, with the distance of one 250 ms step per visit. Manual updates consume an internal revision without moving the cursor or advancing logical time. Every initial record starts at revision 1, and each committed update increments the global revision once. Reset restarts the revision and logical time.
 
-The injected clock provides production timestamps, truncated to whole milliseconds. The service retains the prior timestamp when the clock moves backward within a run. Equal timestamps are ordered by revision. A reset samples a new initial clock value, so repeating a run with the same settings and clock inputs reproduces the same records. Spring supplies `Clock.systemUTC()`. Continuous scheduling is a Phase 3 responsibility.
+The injected clock provides production timestamps, truncated to whole milliseconds. The service retains the prior timestamp when the clock moves backward within a run. Equal timestamps are ordered by revision. A reset samples a new initial clock value, so repeating a run with the same settings and clock inputs reproduces the same records. Spring supplies `Clock.systemUTC()`. The streaming scheduler calls the same explicit tick operation.
 
 ## Pixel and mouse automation
 
@@ -120,12 +151,12 @@ src/
   main/
     java/com/aeroradar/AeroRadar/
       AeroRadarApplication.java
-      config/          SimulationConfiguration and SimulationProperties
+      config/          Simulation and WebSocket configuration and properties
       model/           AircraftState, AircraftStatus, AircraftUpdate and AircraftFixture
-      simulation/      AircraftSimulationService and AircraftMovementCalculator
+      simulation/      AircraftSimulationService, AircraftMovementCalculator and SimulationScheduler
       validation/      AircraftStateValidator
       exception/       AircraftValidationException
-      websocket/      (planned)
+      websocket/       Radar handler, session manager, writer and message records
     resources/
       application.yaml
       static/         (planned)
@@ -142,6 +173,7 @@ src/
       model/
       simulation/
       validation/
+      websocket/
       automation/     (planned)
         browser/
         websocket/
@@ -150,5 +182,5 @@ src/
         resilience/
         mutation/
         util/
-      integration/    (planned)
+      integration/    Loopback WebSocket tests
 ```
