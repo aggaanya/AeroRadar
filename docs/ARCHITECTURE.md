@@ -2,7 +2,7 @@
 
 ## Components and data flow
 
-Spring Boot runs the simulation, serves the dashboard at `/`, and streams aircraft over `/ws/radar`. The test-only interception and precision automation in the diagram are planned.
+Spring Boot runs the simulation, serves the dashboard at `/`, and streams aircraft over `/ws/radar`. Phase 5 implements the test-only pass-through route. Scheduled delays and precision automation are planned.
 
 ```mermaid
 flowchart LR
@@ -23,10 +23,10 @@ flowchart LR
     State --> Panels["Roster, details and event log"]
   end
   subgraph Tests["Playwright Java test sources"]
-    Driver["Browser manager and event loop"] --> Route["Incoming route, mutation and delay"]
-    Driver --> Pixel["Pixel detection and coordinate conversion"]
-    Pixel --> Mouse["Mouse controller and timing"]
-    Mouse --> Breaker["Circuit breaker"]
+    Driver["Chromium fixture and owner thread"] --> Route["Incoming pass-through route"]
+    Driver --> Pixel["Planned pixel detection"]
+    Pixel --> Mouse["Planned mouse automation"]
+    Mouse --> Breaker["Planned circuit breaker"]
     Breaker --> Pixel
     Route --> Report["Test report"]
     Breaker --> Report
@@ -42,7 +42,7 @@ flowchart LR
 | --- | --- |
 | Backend | The model, fixture, validator, and simulation service provide immutable aircraft state. One scheduler drives the simulation. The WebSocket handler manages the connection lifecycle, and the session manager orders snapshot registration, ticks and publication. Each connection has its own bounded writer and transport sequence. |
 | Frontend | The WebSocket client checks connection generation and reconnects on protocol errors. The state manager validates incoming messages and maintains the last accepted state. The animation frame manager schedules Canvas paints and records paint generation, sequence and geometry. The renderer draws markers and annotations. The interaction handler maintains hover, pointer capture, tracking offset and confirmation evidence. Diagnostics expose errors, readiness and frame metadata. |
-| Automation | The browser manager owns Playwright, browser, context and page. The incoming route applies test-only mutations and schedules Fibonacci delivery. Pixel and coordinate utilities derive interaction points. The mouse controller records outcomes through browser timing instrumentation. A circuit breaker yields recovery decisions. Reports correlate frame, aircraft, attempt, delay and timing records. |
+| Automation | The Chromium fixture owns Playwright, the browser and test context. The pass-through route owns its dedicated page and records frame and connection diagnostics. Fibonacci delivery, mutations, pixel detection, mouse automation, and circuit-breaker recovery are future additions. |
 
 ## WebSocket configuration and lifecycle
 
@@ -89,28 +89,26 @@ sequenceDiagram
 
 The browser loads dimensions, marker inset, tick duration, numeric limits and roster from the read-only `/api/radar/config` endpoint. See the [frontend guide](FRONTEND_GUIDE.md) for module boundaries, CSS and backing-store transforms, hit areas and event fields.
 
-## Planned Playwright route sequence
+## Playwright pass-through route sequence
 
 ```mermaid
 sequenceDiagram
   participant S as Loopback server
   participant R as Playwright incoming route
   participant B as Browser state and renderer
-  participant A as Pixel and pointer automation
+  participant A as Chromium integration test
   A->>R: Install route before navigation
   B->>R: Open /ws/radar
   R->>S: Connect upstream
   S-->>R: Snapshot sequence 1
   S-->>R: Active update sequence 2
-  Note over R: Enqueue each incoming frame with its own due time
-  R-->>B: Deliver snapshot from FIFO head
+  Note over R: Inspect each incoming frame and record its forwarding time
+  R-->>B: Forward the original snapshot text
   B->>B: Paint gray snapshot in animation frame
-  R-->>B: Deliver active update in order
+  R-->>B: Forward the original update text in order
   B->>B: Validate and paint active marker
-  A->>B: Sample pixels on a fresh animation frame
-  B-->>A: Return centroid, paint metadata, and validation time
-  A->>B: Hover, drag +15 CSS px, confirm
-  B-->>A: Return trusted event timestamps and offsets
+  A->>B: Read delivered message text and sample known fixture pixels
+  B-->>A: Exact message text and actual gray and green colors
 ```
 
 ## Concurrency and failure boundaries
@@ -120,8 +118,8 @@ sequenceDiagram
 - Each connection has one writer and defaults to a FIFO of 64 pending messages plus one possible in-flight send. The server defaults to 16 writer slots, including writers that are closing. Settings are `aeroradar.websocket.queue-capacity`, `max-sessions`, and `send-timeout` under the same prefix. Tomcat’s blocking send and peer-close wait default to 2 seconds in this app. The writer owns all application sends and socket closes for its connection. [Tomcat WebSocket timeout settings](https://tomcat.apache.org/tomcat-10.1-doc/web-socket-howto.html)
 - A full queue retires the connection and clears its pending frames. The writer then closes with code 1013, subject to the in-flight send completing or timing out. If the transport has already failed, the peer can see an abnormal close. Other writers and the scheduler keep running. A normal close or a transport failure also discards pending work. A new connection receives a fresh snapshot and its own sequence. That reset applies to the transport, while global simulation state continues.
 - Backpressure here means the server cannot send to a transport fast enough. A later Playwright route can receive frames promptly and hold them in its own queue without producing server-side network backpressure.
-- Install `Page.routeWebSocket` before navigation. Call `connectToServer`, register `onMessage` on the server-side route, and enqueue incoming frames for later page-bound sends. The default profile applies from the first frame on each connection. Keep the base delay and cap configurable, with defaults of 1 s and 8 s. Clamp before adding large values so the Fibonacci counter cannot overflow.
-- Keep all Playwright API calls on the browser owner thread. Route callbacks copy frames and return quickly. A scheduled executor may signal that the next deadline has elapsed, but it cannot call Playwright. The owner pumps events through a bounded Playwright condition wait, then drains due frames in order. Recheck the monotonic deadline on wake, preserve receipt order when deadlines coincide or decrease, and record actual forwarding time. Cap the test FIFO at 64 frames per connection and fail explicitly on overflow. Cancel pending signals and invalidate old callbacks on teardown or reconnection. [Playwright Java WebSocketRoute](https://playwright.dev/java/docs/api/class-websocketroute) · [Playwright Java Page API](https://playwright.dev/java/docs/api/class-page)
+- Phase 5 installs `Page.routeWebSocket` before navigation, calls `connectToServer`, and registers `onMessage` on the server-side route. Callbacks inspect the original text and submit that same text to the page in callback order. Diagnostics are bounded and each connection tracks its own sequence. [Interception guide](WEBSOCKET_INTERCEPTION.md)
+- Keep Playwright API calls on the browser owner thread. In Phase 6 a scheduled executor may signal that a deadline has elapsed, while the owner will drain eligible frames in FIFO order. Recheck deadlines on wake, bound pending frames, and cancel them on teardown or reconnection. [Playwright Java threading model](https://playwright.dev/java/docs/multithreading)
 - Validate before committing browser state. A malformed payload produces a structured rejection and preserves the last good position, altitude and accepted metadata. Protocol errors resubscribe with a new snapshot. Suppress event callbacks from retired sockets, log errors and keep gray, stale or invalid visuals explicit.
 - One animation loop redraws when state, pointer state, dimensions or freshness changes. An actual gray Canvas frame precedes FIFO release on a later frame. The inbound buffer holds at most 64 frames. Overflow closes the old stream and requests a fresh snapshot through the ordinary reconnect policy.
 

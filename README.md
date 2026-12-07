@@ -6,7 +6,7 @@ AeroRadar is a local Java project for Question 1 of the Frugal Testing AI-Native
 
 ## Current status
 
-Phases 0–4 are complete. The Canvas dashboard receives a gray snapshot before painting active updates. It shows live counts, a keyboard-accessible roster, track details and a bounded event log. The browser preserves the last accepted positions and reconnects after stream failures. The clean suite passed 90 tests, including ten Chromium dashboard tests. Interception, Fibonacci delays and precision automation are later phases. See the [development roadmap](docs/ROADMAP.md).
+Phases 0–5 are complete. The Canvas dashboard receives a gray snapshot before painting active updates. It shows live counts, a keyboard-accessible roster, track details and a bounded event log. The browser preserves the last accepted positions and reconnects after stream failures. The test-only interceptor records incoming messages and forwards them unchanged. The clean suite passed 98 tests. Fibonacci delays and precision automation remain planned. See the [development roadmap](docs/ROADMAP.md).
 
 ## Dashboard
 
@@ -39,6 +39,8 @@ mvn clean test
 ```
 
 Run the dashboard browser tests with `mvn "-Dtest=RadarDashboardTest" test`. Run the streaming tests without Chromium using `mvn "-Dtest=RadarWebSocketIntegrationTest,RadarSessionManagerTest,RadarMessageSerializationTest,SimulationSchedulerTest,AutomaticRadarStreamingTest" test`. See the [environment guide](docs/ENVIRONMENT_SETUP.md) for troubleshooting.
+
+Run the WebSocket pass-through and metadata tests with `mvn "-Dtest=WebSocketInterceptionTest,InterceptedFrameTest" test`. The [interception guide](docs/WEBSOCKET_INTERCEPTION.md) includes captured messages and browser verification.
 
 ## Open the dashboard
 
@@ -78,6 +80,7 @@ These three frames were captured using a local .NET `ClientWebSocket` against a 
 - [Requirements and acceptance criteria](docs/REQUIREMENTS.md)
 - [Architecture and proposed package structure](docs/ARCHITECTURE.md)
 - [Frontend guide](docs/FRONTEND_GUIDE.md)
+- [WebSocket interception](docs/WEBSOCKET_INTERCEPTION.md)
 - [Data contract and JSON examples](docs/DATA_CONTRACT.md)
 - [Test cases and implementation status](docs/TEST_CASES.md)
 - [Development roadmap](docs/ROADMAP.md)

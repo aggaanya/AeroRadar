@@ -1,0 +1,344 @@
+package com.aeroradar.AeroRadar.integration;
+
+import com.aeroradar.AeroRadar.automation.websocket.InterceptedFrame;
+import com.aeroradar.AeroRadar.automation.websocket.RadarWebSocketInterceptor;
+import com.aeroradar.AeroRadar.simulation.AircraftSimulationService;
+import com.aeroradar.AeroRadar.websocket.RadarSessionManager;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.BrowserType;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Playwright;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.LongStream;
+
+import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDOM_PORT;
+
+@SpringBootTest(webEnvironment = RANDOM_PORT, properties = "aeroradar.simulation.scheduling-enabled=false")
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class WebSocketInterceptionTest {
+    private static final List<String> IDS = List.of("AR-01", "AR-02", "AR-03", "AR-04", "AR-05", "AR-06");
+    private static final List<Integer> GRAY = List.of(156, 163, 175, 255);
+    private static final List<Integer> GREEN = List.of(55, 229, 138, 255);
+
+    @LocalServerPort int port;
+    @Autowired AircraftSimulationService simulation;
+    @Autowired RadarSessionManager sessions;
+    @Autowired ObjectMapper json;
+
+    private Playwright playwright;
+    private Browser browser;
+
+    @BeforeAll
+    void launchChromium() {
+        playwright = Playwright.create(new Playwright.CreateOptions()
+                .setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+        browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(true));
+    }
+
+    @BeforeEach
+    void resetSimulation() {
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+        simulation.reset();
+    }
+
+    @AfterAll
+    void closeChromium() {
+        try {
+            if (browser != null) browser.close();
+        } finally {
+            if (playwright != null) playwright.close();
+        }
+    }
+
+    @Test
+    void routesAnUnmodifiedSnapshotAndCompleteRoundRobinIntoTheRealDashboard() throws Exception {
+        List<InterceptedFrame> observed = new ArrayList<>();
+        List<String> pageErrors = new ArrayList<>();
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = newObservedPage(context);
+            page.onPageError(pageErrors::add);
+            try (var interception = new RadarWebSocketInterceptor(page, dashboard(), 16, observed::add)) {
+                assertEquals("about:blank", page.url());
+                openDashboard(page);
+                assertThat(page.locator("#loading")).hasText("6");
+                assertEquals(1, interception.statistics().forwarded());
+                assertEquals(1, sessions.activeSessions());
+                assertEquals(List.of(GRAY, GRAY, GRAY, GRAY, GRAY, GRAY), pixelSamples(page));
+
+                for (int index = 0; index < IDS.size(); index++) sessions.advanceTick();
+                assertThat(page.locator("#active")).hasText("6");
+                assertThat(page.locator("#rejected")).hasText("0");
+                assertThat(page.locator("#roster tr:visible")).hasCount(6);
+                List<InterceptedFrame> frames = interception.frames();
+                assertEquals(frames, observed);
+                assertEquals(LongStream.rangeClosed(1, 7).boxed().toList(),
+                        frames.stream().map(frame -> frame.metadata().sequenceNumber()).toList());
+                assertEquals(LongStream.rangeClosed(1, 7).boxed().toList(),
+                        frames.stream().map(InterceptedFrame::index).toList());
+                assertEquals(1, frames.stream().map(InterceptedFrame::connectionId).distinct().count());
+                assertEquals(1, frames.stream().map(frame -> frame.metadata().streamId()).distinct().count());
+                assertEquals(frames.stream().map(InterceptedFrame::rawJson).toList(), browserFrames(page));
+                for (InterceptedFrame frame : frames) {
+                    assertEquals(InterceptedFrame.ForwardingStatus.FORWARDED, frame.forwardingStatus());
+                    assertTrue(frame.forwardingNanos() - frame.interceptedNanos() >= 0);
+                }
+
+                InterceptedFrame initial = frames.getFirst();
+                assertEquals("SNAPSHOT", initial.metadata().messageType());
+                JsonNode roster = json.readTree(initial.rawJson()).at("/payload/aircraft");
+                assertEquals(IDS.size(), roster.size());
+                for (int index = 0; index < IDS.size(); index++) {
+                    JsonNode aircraft = roster.get(index);
+                    assertEquals(IDS.get(index), aircraft.path("aircraftId").asText());
+                    assertEquals("LOADING", aircraft.path("status").asText());
+                    assertCanonicalAltitude(aircraft);
+                    InterceptedFrame update = frames.get(index + 1);
+                    JsonNode updated = json.readTree(update.rawJson()).at("/payload/aircraft");
+                    assertEquals("AIRCRAFT_UPDATE", update.metadata().messageType());
+                    assertEquals(IDS.get(index), update.metadata().aircraftId());
+                    assertEquals("ACTIVE", updated.path("status").asText());
+                    assertCanonicalAltitude(updated);
+                }
+                assertEquals(List.of(GREEN, GREEN, GREEN, GREEN, GREEN, GREEN), pixelSamples(page));
+
+                var stats = interception.statistics();
+                assertEquals(7, stats.intercepted());
+                assertEquals(7, stats.forwarded());
+                assertEquals(1, stats.snapshots());
+                assertEquals(6, stats.aircraftUpdates());
+                assertEquals(0, stats.parsingFailures());
+                assertEquals(0, stats.duplicateOrOutdated());
+                assertEquals(0, stats.missingSequences());
+                assertEquals(0, stats.streamMismatches());
+                assertEquals(0, stats.forwardingFailures());
+                assertEquals(0, stats.closedBeforeForwarding());
+                assertTrue(stats.minimumForwardingNanos() >= 0);
+                assertTrue(stats.maximumForwardingNanos() >= stats.minimumForwardingNanos());
+                assertTrue(pageErrors.isEmpty(), pageErrors.toString());
+                System.out.println("PHASE5_SNAPSHOT=" + initial.rawJson());
+                System.out.println("PHASE5_UPDATE=" + frames.get(1).rawJson());
+                System.out.println("PHASE5_STATS=" + stats);
+            }
+            assertTrue(page.isClosed());
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    @Test
+    void reconnectsWithANewStreamAndKeepsThePriorConnectionSeparate() {
+        try (BrowserContext context = browser.newContext()) {
+            Page page = newObservedPage(context);
+            try (var interception = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                sessions.advanceTick();
+                assertThat(page.locator("#active")).hasText("1");
+                page.evaluate("window.phase5Sockets[0].close(4001, 'Controlled reconnect')");
+                assertThat(page.locator("#reconnections")).hasText("1");
+                assertThat(page.locator("#loading")).hasText("6");
+                assertEquals(List.of(GRAY, GRAY, GRAY, GRAY, GRAY, GRAY), pixelSamples(page));
+                sessions.advanceTick();
+                assertThat(page.locator("#active")).hasText("1");
+
+                var frames = interception.frames();
+                assertEquals(List.of(1L, 2L, 1L, 2L), frames.stream().map(f -> f.metadata().sequenceNumber()).toList());
+                assertEquals(List.of(1L, 1L, 2L, 2L), frames.stream().map(InterceptedFrame::connectionId).toList());
+                assertEquals("SNAPSHOT", frames.get(2).metadata().messageType());
+                assertEquals("AR-02", frames.get(3).metadata().aircraftId());
+                assertEquals(frames.getFirst().metadata().streamId(), frames.get(1).metadata().streamId());
+                assertEquals(frames.get(2).metadata().streamId(), frames.get(3).metadata().streamId());
+                assertNotEquals(frames.getFirst().metadata().streamId(), frames.get(2).metadata().streamId());
+                assertEquals(frames.stream().map(InterceptedFrame::rawJson).toList(), browserFrames(page));
+                assertEquals(2, interception.statistics().connectionsOpened());
+                assertEquals(1, interception.statistics().connectionsClosed());
+                assertEquals(0, interception.statistics().streamMismatches());
+                var retired = interception.connectionEvents().get(1);
+                assertEquals(RadarWebSocketInterceptor.ConnectionEventType.CLOSED, retired.type());
+                assertEquals(RadarWebSocketInterceptor.CloseOrigin.BROWSER, retired.closeOrigin());
+                assertEquals(4001, retired.closeCode());
+                assertEquals(frames.getFirst().metadata().streamId(), retired.streamId());
+                System.out.println("PHASE5_RECONNECT=" + interception.connectionEvents());
+            }
+        }
+    }
+
+    @Test
+    void leavesOtherUrlsUnroutedAndPreservesTheServersReadOnlyPolicy() {
+        try (BrowserContext context = browser.newContext()) {
+            Page page = newObservedPage(context);
+            try (var interception = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                page.evaluate("""
+                        () => {
+                            const socket = new WebSocket(window.phase5Sockets[0].url + '?outside=route');
+                            let type;
+                            socket.addEventListener('message', event => {
+                                type = JSON.parse(event.data).type;
+                                socket.close(1000, 'Probe complete');
+                            }, {once: true});
+                            socket.addEventListener('close', () => { window.phase5Probe = type ?? 'closed without a frame'; },
+                                {once: true});
+                            socket.addEventListener('error', () => { window.phase5Probe = 'socket error'; }, {once: true});
+                        }
+                        """);
+                page.waitForFunction("() => window.phase5Probe !== undefined");
+                assertEquals("SNAPSHOT", page.evaluate("window.phase5Probe"));
+                assertEquals(1, interception.statistics().connectionsOpened());
+                assertEquals(1, interception.statistics().intercepted());
+                // A browser write here exercises the existing read-only policy on this local server.
+                page.evaluate("window.phase5Sockets[0].send('{}')");
+                assertThat(page.locator("#diagnostics").getByText("Websocket disconnected · close 1008")).isVisible();
+                assertThat(page.locator("#reconnections")).hasText("1");
+                var closed = interception.connectionEvents().get(1);
+                assertEquals(RadarWebSocketInterceptor.CloseOrigin.SERVER, closed.closeOrigin());
+                assertEquals(1008, closed.closeCode());
+                assertEquals(2, interception.statistics().snapshots());
+                assertEquals(0, interception.statistics().aircraftUpdates());
+            }
+        }
+    }
+
+    @Test
+    void boundsDiagnosticsAndClosesThePageAndItsUpstreamSocket() throws Exception {
+        try (BrowserContext context = browser.newContext()) {
+            Page page = newObservedPage(context);
+            var interception = new RadarWebSocketInterceptor(page, dashboard(), 3, frame -> {});
+            try (interception) {
+                openDashboard(page);
+                for (int index = 0; index < 8; index++) sessions.advanceTick();
+                assertThat(page.locator("#sequence")).hasText("9");
+                assertEquals(List.of(7L, 8L, 9L), interception.frames().stream().map(InterceptedFrame::index).toList());
+                assertEquals(9, interception.statistics().intercepted());
+                assertEquals(9, interception.statistics().forwarded());
+                try (var background = Executors.newSingleThreadExecutor()) {
+                    assertTrue(background.submit(() -> {
+                        assertThrows(IllegalStateException.class, interception::statistics);
+                        return true;
+                    }).get(5, TimeUnit.SECONDS));
+                }
+            }
+            interception.close();
+            assertTrue(page.isClosed());
+            assertEquals(1, interception.statistics().connectionsClosed());
+            assertEquals(RadarWebSocketInterceptor.CloseOrigin.INTERCEPTOR,
+                    interception.connectionEvents().getLast().closeOrigin());
+            await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void releasesAnActiveRouteWhenThePageOrBrowserContextCloses(boolean closeContext) {
+        try (BrowserContext context = browser.newContext()) {
+            Page page = newObservedPage(context);
+            try (var interception = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                assertEquals(1, sessions.activeSessions());
+                if (closeContext) {
+                    context.close();
+                } else {
+                    page.close();
+                }
+                assertTrue(page.isClosed());
+                assertEquals(1, interception.statistics().connectionsClosed());
+                assertEquals(RadarWebSocketInterceptor.CloseOrigin.PAGE,
+                        interception.connectionEvents().getLast().closeOrigin());
+            }
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    private Page newObservedPage(BrowserContext context) {
+        Page page = context.newPage();
+        page.setDefaultTimeout(6_000);
+        // Observe events delivered to the app-facing socket, independently of Playwright route diagnostics.
+        page.addInitScript("""
+                (() => {
+                    const endpoint = new URL('/ws/radar', location.href);
+                    endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+                    const observed = new WeakSet();
+                    const addListener = EventTarget.prototype.addEventListener;
+                    window.phase5Sockets = [];
+                    window.phase5Frames = [];
+                    window.phase5Aircraft = new Map();
+                    EventTarget.prototype.addEventListener = function(type, listener, options) {
+                        if (type === 'message' && this.url === endpoint.href && !observed.has(this)) {
+                            observed.add(this);
+                            window.phase5Sockets.push(this);
+                            addListener.call(this, 'message', event => {
+                                window.phase5Frames.push(event.data);
+                                const message = JSON.parse(event.data);
+                                if (message.type === 'SNAPSHOT') window.phase5Aircraft.clear();
+                                const data = message.type === 'SNAPSHOT' ? message.payload.aircraft : [message.payload.aircraft];
+                                for (const aircraft of data) window.phase5Aircraft.set(aircraft.aircraftId, aircraft);
+                            });
+                        }
+                        return addListener.call(this, type, listener, options);
+                    };
+                })();
+                """);
+        return page;
+    }
+
+    private void openDashboard(Page page) {
+        assertEquals(200, page.navigate(dashboard().toString()).status());
+        assertThat(page.locator("#loading")).hasText("6");
+        assertThat(page.locator("#sequence")).hasText("1");
+    }
+
+    private URI dashboard() {
+        return URI.create("http://127.0.0.1:" + port + "/");
+    }
+
+    private static List<?> browserFrames(Page page) {
+        return (List<?>) page.evaluate("window.phase5Frames");
+    }
+
+    private static List<?> pixelSamples(Page page) {
+        return (List<?>) page.locator("#radar").evaluate("""
+                canvas => {
+                    // Fixture locations come from browser-delivered messages. Sample known centers only.
+                    const {width, height} = canvas.getBoundingClientRect();
+                    const scale = Math.min(width / 960, height / 640);
+                    const context = canvas.getContext('2d');
+                    return [...window.phase5Aircraft.values()].map(({x, y}) => {
+                        const pixelX = ((width - 960 * scale) / 2 + x * scale) * canvas.width / width;
+                        const pixelY = ((height - 640 * scale) / 2 + y * scale) * canvas.height / height;
+                        return Array.from(context.getImageData(Math.floor(pixelX), Math.floor(pixelY), 1, 1).data);
+                    });
+                }
+                """);
+    }
+
+    private static void assertCanonicalAltitude(JsonNode aircraft) {
+        JsonNode altitude = aircraft.path("altitude");
+        assertTrue(altitude.isTextual());
+        assertTrue(altitude.textValue().matches("0|[1-9][0-9]{0,4}"));
+        assertTrue(Integer.parseInt(altitude.textValue()) <= 60_000);
+    }
+}

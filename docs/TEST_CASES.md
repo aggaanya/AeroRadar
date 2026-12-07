@@ -1,6 +1,6 @@
 # AeroRadar test plan
 
-The Phase 3 baseline passed all 80 tests before frontend changes. Phase 4 shipped with 89 passing tests. The tracking fix adds a tenth Chromium dashboard test, and the current clean suite passes all 90 tests with zero failures, errors or skips. Interception, pixel grouping, precision timing, circuit breaker and intercepted mutation cases remain planned.
+Phase 4 shipped with 89 passing tests. The tracking fix brought the Phase 5 baseline to 90 tests. Phase 5 adds six Chromium cases and two metadata cases. The clean suite passed 98 tests with zero failures, errors or skips. Fibonacci delays, pixel grouping, precision timing, circuit breaker and intercepted mutation cases remain planned.
 
 ## Environment checks
 
@@ -18,7 +18,7 @@ The Phase 3 baseline passed all 80 tests before frontend changes. Phase 4 shippe
 | SIM-02 | Q1-A, Q1-F | Validate backend field rules and atomic updates | Valid fixture plus invalid field values | Validate bounds, raw altitude strings, missing reference fields, invalid identities and non-finite coordinates. Submit malformed updates with changed coordinates. | Structured diagnostics preserve the rejected value and leave the accepted state intact | Canonical in-range values pass. Rejected candidates preserve the full snapshot and leave the next revision available. | Implemented and passed |
 | WS-01 | Q1-A | Verify standard WebSocket connectivity and stream order | Application on random loopback port | Connect to `/ws/radar` on each supported alias, read the snapshot, step through a full roster, then reconnect | Fresh stream IDs and snapshots on distinct connections | Sequence 1 contains the six loading aircraft. Contiguous updates carry active state and reconnect resumes current positions at sequence 1. | Implemented and passed |
 | WS-02 | Q1-A, Q1-E | Verify duplicate and gap handling | Browser has a valid snapshot and accepted updates | Deliver an older frame, then a frame with a forward gap | Older frame is discarded. The gap initiates resynchronization. | No rollback. A replacement snapshot commits atomically and retired frames have no effect. | Planned |
-| WS-03 | Q1-B | Confirm incoming-only route behavior | Loopback stream and Playwright route installed before navigation | Connect upstream through the route and compare captured and forwarded frames with mutation off | Browser receives actual server frames | Correlate stream IDs and sequence numbers. Incoming frames pass through the test hook exactly once. | Planned |
+| WS-03 | Q1-B | Confirm incoming-only route behavior | Real loopback stream and Playwright route installed before navigation | Capture the upstream snapshot and a full round-robin, then compare to the browser's message event data | Browser receives actual server frames and paints gray before green | One six-aircraft snapshot at sequence 1, canonical string altitudes, contiguous updates, exact text in order once per frame, and no stream mismatch. | Implemented and passed |
 
 Phase 2 evidence is in `AircraftStateTest`, `SimulationConfigurationTest`, `AircraftMovementCalculatorTest`, `AircraftSimulationServiceTest`, and `AircraftStateValidatorTest`. These also cover value equality, property binding, configurable loading, monotonic timestamps, concurrent snapshots and ticks, and reset.
 
@@ -54,6 +54,18 @@ UI-01 through UI-10 all passed. The browser tests drive the real loopback endpoi
 | UI-10 | Q1-D prerequisite | Press an active Canvas marker, drive real WebSocket updates that move it beyond its former hit area, then release at the original pointer position. Verify the original aircraft is confirmed, another aircraft can be previewed, and the gold ring follows the confirmed aircraft through a later update after the pointer leaves. |
 
 The standalone Maven application was also checked with live ticks. The five [browser screenshots](../README.md#dashboard) show the loading, active, tracking, annotation drag and responsive views. The sessions closed, and Spring Boot logged graceful shutdown.
+
+## Phase 5 interception verification
+
+All eight Phase 5 cases passed. The [interception guide](WEBSOCKET_INTERCEPTION.md#observed-pass-through-frames) contains measured results and actual frames. Chromium connects to Spring Boot over loopback, and manual server ticks produce the fixture frames through the regular stream.
+
+| Case | Evidence |
+| --- | --- |
+| Pass-through `WS-03` | Compare the interceptor's seven original strings to the browser's seven message events, including order and count. Sample six gray cores before the first tick and six green cores after the round-robin. |
+| Reconnect | Close the browser socket and let the dashboard reconnect. Verify connection IDs 1 and 2, independent sequences, distinct stream IDs, a new gray snapshot, and exact browser delivery across both streams. |
+| Endpoint and read-only policy | An auxiliary URL with a query string receives its real snapshot outside the route. An application write on the routed socket reaches the real server and closes with code 1008. |
+| Diagnostic limits and teardown | Drive more frames than the configured history size. Verify counts survive eviction, cross-thread calls are rejected, and interceptor, page, and browser-context closure release the session. |
+| Metadata unit checks | Verify ordinary extraction and explicit errors for malformed JSON, trailing tokens, missing metadata and binary messages without mutating any live stream. |
 
 ## Delay and rendered pixels
 
