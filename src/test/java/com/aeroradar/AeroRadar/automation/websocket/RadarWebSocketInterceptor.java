@@ -6,6 +6,7 @@ import com.microsoft.playwright.WebSocketRoute;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
@@ -13,13 +14,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import static com.aeroradar.AeroRadar.automation.websocket.InterceptedFrame.ForwardingStatus;
 
 /** Owns a dedicated Playwright page and keeps its routing and diagnostics on the page's owner thread. */
 public final class RadarWebSocketInterceptor implements AutoCloseable {
     public static final int DEFAULT_HISTORY_LIMIT = 64;
+    public static final int DEFAULT_QUEUE_CAPACITY = 64;
 
     public enum ConnectionEventType { OPENED, CLOSED }
     public enum CloseOrigin { BROWSER, SERVER, INTERCEPTOR, PAGE }
@@ -27,6 +32,13 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
                                   CloseOrigin closeOrigin, Integer closeCode, long observedNanos) {}
 
     private final Page page;
+    private final InterceptionMode mode;
+    private final int queueCapacity;
+    private final FibonacciDelayPolicy policy = new FibonacciDelayPolicy();
+    private final Deque<DelayedFrame> delayHistory = new ArrayDeque<>();
+    private int highWaterMark;
+    private long cancelled;
+    private long overflows;
     private final Thread owner = Thread.currentThread();
     private final int historyLimit;
     private final Consumer<InterceptedFrame> observer;
@@ -54,7 +66,19 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
     }
 
     public RadarWebSocketInterceptor(Page page, URI dashboard, int historyLimit, Consumer<InterceptedFrame> observer) {
+        this(page, dashboard, historyLimit, observer, InterceptionMode.PASS_THROUGH, DEFAULT_QUEUE_CAPACITY);
+    }
+
+    public RadarWebSocketInterceptor(Page page, URI dashboard, InterceptionMode mode) {
+        this(page, dashboard, DEFAULT_HISTORY_LIMIT, frame -> {}, mode, DEFAULT_QUEUE_CAPACITY);
+    }
+
+    public RadarWebSocketInterceptor(Page page, URI dashboard, int historyLimit, Consumer<InterceptedFrame> observer,
+                                    InterceptionMode mode, int queueCapacity) {
         URI endpoint = endpointFor(dashboard);
+        if (queueCapacity < 1) throw new IllegalArgumentException("Queue capacity must be positive");
+        this.mode = Objects.requireNonNull(mode);
+        this.queueCapacity = queueCapacity;
         if (historyLimit < 1) throw new IllegalArgumentException("History limit must be positive");
         if (!"about:blank".equals(page.url())) {
             throw new IllegalArgumentException("Install radar routing on a fresh page before navigation");
@@ -73,7 +97,7 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
             return;
         }
         WebSocketRoute server = browser.connectToServer();
-        Connection connection = new Connection(++connectionsOpened, browser, server);
+        Connection connection = new Connection(++connectionsOpened, browser, server, queueCapacity);
         active.add(connection);
         retain(events, new ConnectionEvent(connection.id, ConnectionEventType.OPENED, null, null, null, System.nanoTime()));
         // Keeping the browser's onMessage unregistered preserves Playwright's upstream pass-through.
@@ -95,25 +119,77 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
                     ForwardingStatus.CONNECTION_CLOSED));
             return;
         }
+        long connectionIndex = ++connection.received;
+        if (mode == InterceptionMode.PASS_THROUGH) {
+            dispatch(connection, new Pending(index, frame, original, metadata, receivedAt, connectionIndex, 0, 0));
+            return;
+        }
+        long delay = policy.delayMillis(connectionIndex);
+        var queue = connection.queue;
+        var pending = new Pending(index, frame, original, metadata, receivedAt, connectionIndex, delay,
+                Math.min(queue.size() + 1, queueCapacity));
+        if (!queue.offer(receivedAt, MILLISECONDS.toNanos(delay), pending)) {
+            overflows++;
+            complete(connection, pending, null, ForwardingStatus.OVERFLOW);
+        } else {
+            highWaterMark = Math.max(highWaterMark, queue.size());
+        }
+    }
+
+    private void dispatch(Connection connection, Pending pending) {
         long forwardingAt = System.nanoTime();
         try {
-            if (original == null) {
-                connection.browser.send(frame.binary());
+            if (pending.original() == null) {
+                connection.browser.send(pending.frame().binary());
             } else {
-                connection.browser.send(original);
+                connection.browser.send(pending.original());
             }
         } catch (RuntimeException failure) {
             forwardingFailures++;
-            publish(new InterceptedFrame(index, connection.id, original, metadata, receivedAt, forwardingAt,
-                    ForwardingStatus.FAILED));
+            complete(connection, pending, forwardingAt, ForwardingStatus.FAILED);
             throw failure;
         }
         forwarded++;
-        long latency = forwardingAt - receivedAt;
+        long latency = forwardingAt - pending.arrived();
         minLatency = Math.min(minLatency, latency);
         maxLatency = Math.max(maxLatency, latency);
-        publish(new InterceptedFrame(index, connection.id, original, metadata, receivedAt, forwardingAt,
-                ForwardingStatus.FORWARDED));
+        complete(connection, pending, forwardingAt, ForwardingStatus.FORWARDED);
+    }
+
+    private void complete(Connection connection, Pending pending, Long dispatched, ForwardingStatus status) {
+        var frame = new InterceptedFrame(pending.index(), connection.id, pending.original(), pending.metadata(),
+                pending.arrived(), dispatched, status);
+        if (mode == InterceptionMode.FIBONACCI_DELAY) {
+            retain(delayHistory, new DelayedFrame(frame, pending.connectionIndex(), pending.delayMillis(),
+                    pending.arrived() + MILLISECONDS.toNanos(pending.delayMillis()), pending.queueDepth()));
+        }
+        publish(frame);
+    }
+
+    /** Pumps Playwright events and submits due FIFO heads on the Playwright owner thread. */
+    public void await(BooleanSupplier condition, Duration timeout) {
+        checkOwner();
+        if (timeout.toMillis() < 1) throw new IllegalArgumentException("Timeout must be at least 1 ms");
+        page.waitForCondition(() -> {
+            for (Connection connection : List.copyOf(active)) {
+                while (connection.closingFrom == null && active.contains(connection)) {
+                    Pending pending = connection.queue.pollDue(System.nanoTime());
+                    if (pending == null) break;
+                    dispatch(connection, pending);
+                }
+            }
+            return condition.getAsBoolean();
+        }, new Page.WaitForConditionOptions().setTimeout(timeout.toMillis()));
+    }
+
+    public List<DelayedFrame> delayedFrames() {
+        checkOwner();
+        return List.copyOf(delayHistory);
+    }
+
+    public DelayStatistics delayStatistics() {
+        checkOwner();
+        return new DelayStatistics(highWaterMark, cancelled, overflows);
     }
 
     private void observeSequence(Connection connection, InterceptedFrame.Metadata metadata) {
@@ -145,6 +221,7 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
         checkOwner();
         if (!active.contains(connection) || connection.closingFrom != null) return;
         connection.closingFrom = from;
+        cancelPending(connection);
         // The upstream leg is a native browser WebSocket and accepts only these caller-supplied codes.
         Integer wireCode = code != null && (code == 1000 || code >= 3000 && code <= 4999) ? code : null;
         connection.server.close(closeOptions(wireCode, reason));
@@ -160,6 +237,7 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
 
     private boolean finish(Connection connection, CloseOrigin origin, Integer code) {
         if (!active.remove(connection)) return false;
+        cancelPending(connection);
         // Keep retired routes inert until Playwright disposes them with the page.
         connection.server.onMessage(ignored -> {});
         connection.server.onClose((ignoredCode, ignoredReason) -> {});
@@ -168,6 +246,13 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
         retain(events, new ConnectionEvent(connection.id, ConnectionEventType.CLOSED, connection.streamId,
                 origin, code, System.nanoTime()));
         return true;
+    }
+
+    private void cancelPending(Connection connection) {
+        while (connection.queue.size() > 0) {
+            cancelled++;
+            complete(connection, connection.queue.removeFirst(), null, ForwardingStatus.CANCELLED);
+        }
     }
 
     private void pageClosed() {
@@ -250,18 +335,24 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
         }
     }
 
+    private record Pending(long index, WebSocketFrame frame, String original, InterceptedFrame.Metadata metadata,
+                           long arrived, long connectionIndex, long delayMillis, int queueDepth) {}
+
     private static final class Connection {
         private final long id;
         private final WebSocketRoute browser;
         private final WebSocketRoute server;
+        private final DelayedFrameQueue<Pending> queue;
+        private long received;
         private String streamId;
         private long lastSequence;
         private CloseOrigin closingFrom;
 
-        private Connection(long id, WebSocketRoute browser, WebSocketRoute server) {
+        private Connection(long id, WebSocketRoute browser, WebSocketRoute server, int capacity) {
             this.id = id;
             this.browser = browser;
             this.server = server;
+            this.queue = new DelayedFrameQueue<>(capacity);
         }
     }
 }

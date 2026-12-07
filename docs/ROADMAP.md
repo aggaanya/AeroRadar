@@ -1,6 +1,6 @@
 # AeroRadar development roadmap
 
-Phases 0–5 are complete. Phase 6, Fibonacci network delays, is next.
+Phases 0–6 are complete. Phase 7, Canvas pixel detection, is next.
 
 | Phase | Objective | Deliverables | Dependencies | Acceptance criteria | Planned tests or existing evidence |
 | --- | --- | --- | --- | --- | --- |
@@ -10,7 +10,7 @@ Phases 0–5 are complete. Phase 6, Fibonacci network delays, is next.
 | 3. WebSocket streaming | Deliver ordered state over local WebSocket | Endpoint, shared scheduler, JSON serialization, session lifecycle, bounded queues, snapshots and updates | Phase 2 model and simulation | Fresh sessions receive a complete snapshot and contiguous updates. Reconnection starts from current state and slow transports are isolated. | WS-01 and WS-04 to WS-10 passed. Standalone loopback capture and graceful shutdown verified. |
 | 4. Canvas radar frontend | Paint the streamed state and annotation | Static dashboard, browser WebSocket client, state store, renderer, pointer handlers and diagnostics | Phase 3 | Six markers are visible, gray appears before active green, invalid states are preserved and diagnosed, and drag and reconnect work. | UI-01 to UI-09 passed. Live screenshots and graceful shutdown verified. |
 | 5. WebSocket interception | Route actual server frames through the test harness | Incoming-only Playwright route, bounded diagnostics and connection cleanup | Phases 3 and 4 | Original strings arrive exactly once and in order, with fresh reconnect state and real Canvas rendering. | WS-03 and all eight Phase 5 cases passed. Clean suite passed 98 tests. |
-| 6. Fibonacci network delays | Model variable delivery delays without blocking browser events | Configurable sequence, bounded FIFO scheduler and delay report | Phase 5 | Correct delay sequence and cap. FIFO order holds during bursts and browser events keep flowing. | DEL-01 to DEL-03 |
+| 6. Fibonacci network delays | Model variable delivery delays without blocking browser events | Configurable sequence, bounded FIFO scheduler and delay report | Phase 5 | Correct delay sequence and cap. FIFO order holds during bursts and browser events keep flowing. | DEL-01 to DEL-03 passed. Clean suite passed 103 tests. |
 | 7. Pixel-based aircraft detection | Locate painted aircraft and identify loading-to-active changes | Animation-frame sampler, RGB grouping, centroids and coordinate utility | Phases 4 and 6 | Actual pixel evidence identifies aircraft and converts scaled coordinates accurately. | PIX-01 to PIX-03 |
 | 8. Precision mouse automation | Hover, drag and confirm within the measured window | Mouse controller and browser-clock instrumentation | Phase 7 | Annotation moves +15 CSS px on X and a trusted click passes the inclusive 30–100 ms check. | PTR-01 to PTR-03 |
 | 9. Circuit breaker and race-condition handling | Recover from stale, moved and invalid interaction frames | Three-state breaker, fault injection, fresh-frame recovery and safe pointer release | Phases 7 and 8 | Failures are classified, retries are bounded, and probes use updated frames, coordinates and offsets. | RES-01 to RES-03 |

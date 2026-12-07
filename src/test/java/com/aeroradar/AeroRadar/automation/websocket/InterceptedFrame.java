@@ -12,7 +12,7 @@ public record InterceptedFrame(long index, long connectionId, String rawJson, Me
                                long interceptedNanos, Long forwardingNanos, ForwardingStatus forwardingStatus) {
     private static final ObjectReader JSON = new ObjectMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
-    public enum ForwardingStatus { FORWARDED, FAILED, CONNECTION_CLOSED }
+    public enum ForwardingStatus { FORWARDED, FAILED, CONNECTION_CLOSED, CANCELLED, OVERFLOW }
 
     public record Metadata(String streamId, String messageType, Long sequenceNumber, String aircraftId, String error) {}
 

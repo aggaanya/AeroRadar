@@ -1,6 +1,8 @@
 package com.aeroradar.AeroRadar.integration;
 
 import com.aeroradar.AeroRadar.automation.websocket.InterceptedFrame;
+import com.aeroradar.AeroRadar.automation.websocket.InterceptionMode;
+import com.aeroradar.AeroRadar.automation.websocket.DelayedFrame;
 import com.aeroradar.AeroRadar.automation.websocket.RadarWebSocketInterceptor;
 import com.aeroradar.AeroRadar.simulation.AircraftSimulationService;
 import com.aeroradar.AeroRadar.websocket.RadarSessionManager;
@@ -273,12 +275,84 @@ class WebSocketInterceptionTest {
         await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
     }
 
+    @Test
+    void delaysSevenRealFramesAndPreservesBrowserBytesAndRendering() {
+        try (BrowserContext context = browser.newContext()) {
+            Page page = newObservedPage(context);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard(), InterceptionMode.FIBONACCI_DELAY)) {
+                assertEquals(200, page.navigate(dashboard().toString()).status());
+                route.await(() -> route.statistics().intercepted() == 1, Duration.ofSeconds(5));
+                assertEquals(0, route.statistics().forwarded());
+                for (int index = 0; index < IDS.size(); index++) sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() >= 1, Duration.ofSeconds(4));
+                page.waitForFunction("() => window.phase5SnapshotPixels != null");
+                assertEquals(List.of(GRAY, GRAY, GRAY, GRAY, GRAY, GRAY),
+                        page.evaluate("window.phase5SnapshotPixels"));
+                route.await(() -> route.statistics().forwarded() == 7, Duration.ofSeconds(12));
+                assertThat(page.locator("#active")).hasText("6");
+                assertEquals(List.of(GREEN, GREEN, GREEN, GREEN, GREEN, GREEN), pixelSamples(page));
+                assertEquals(route.frames().stream().map(InterceptedFrame::rawJson).toList(), browserFrames(page));
+                assertEquals(LongStream.rangeClosed(1, 7).boxed().toList(),
+                        route.frames().stream().map(frame -> frame.metadata().sequenceNumber()).toList());
+                assertEquals(List.of(1000L, 1000L, 2000L, 3000L, 5000L, 8000L, 8000L),
+                        route.delayedFrames().stream().map(DelayedFrame::configuredDelayMillis).toList());
+                assertEquals(7, route.delayStatistics().highWaterMark());
+                for (DelayedFrame delay : route.delayedFrames()) {
+                    assertTrue(delay.overshootNanos() >= 0, delay.toString());
+                    System.out.printf(java.util.Locale.ROOT, "PHASE6 | %d | %d | %.3f | %.3f | %d |%n",
+                            delay.connectionIndex(), delay.configuredDelayMillis(), delay.elapsedNanos() / 1e6,
+                            delay.overshootNanos() / 1e6, delay.queueDepth());
+                }
+            }
+            assertTrue(page.isClosed());
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    @Test
+    void recordsOverflowAndCancelsOldFramesBeforeResettingFibonacciIndexOnReconnect() {
+        try (BrowserContext context = browser.newContext()) {
+            Page page = newObservedPage(context);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard(), 16, frame -> {},
+                    InterceptionMode.FIBONACCI_DELAY, 2)) {
+                assertEquals(200, page.navigate(dashboard().toString()).status());
+                route.await(() -> route.statistics().intercepted() == 1, Duration.ofSeconds(5));
+                sessions.advanceTick();
+                sessions.advanceTick();
+                route.await(() -> route.delayStatistics().overflows() == 1, Duration.ofSeconds(5));
+                assertEquals(InterceptedFrame.ForwardingStatus.OVERFLOW, route.frames().getFirst().forwardingStatus());
+                page.evaluate("window.phase5Sockets[0].close(4001, 'Cancel pending frames')");
+                route.await(() -> route.statistics().connectionsClosed() == 1, Duration.ofSeconds(5));
+                assertEquals(2, route.delayStatistics().cancelled());
+                route.await(() -> route.statistics().forwarded() == 1, Duration.ofSeconds(8));
+                assertThat(page.locator("#sequence")).hasText("1");
+                var fresh = route.delayedFrames().getLast();
+                assertEquals(1, fresh.connectionIndex());
+                assertEquals(1000, fresh.configuredDelayMillis());
+                assertNotEquals(route.frames().getFirst().connectionId(), fresh.frame().connectionId());
+                assertNotEquals(route.frames().getFirst().metadata().streamId(), fresh.frame().metadata().streamId());
+                assertEquals(List.of(fresh.frame().rawJson()), browserFrames(page));
+            }
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
     private Page newObservedPage(BrowserContext context) {
         Page page = context.newPage();
         page.setDefaultTimeout(6_000);
         // Observe events delivered to the app-facing socket, independently of Playwright route diagnostics.
         page.addInitScript("""
                 (() => {
+                    window.sampleCenters = (canvas, aircraft) => {
+                        const {width, height} = canvas.getBoundingClientRect();
+                        const scale = Math.min(width / 960, height / 640);
+                        const context = canvas.getContext('2d');
+                        return aircraft.map(({x, y}) => {
+                            const pixelX = ((width - 960 * scale) / 2 + x * scale) * canvas.width / width;
+                            const pixelY = ((height - 640 * scale) / 2 + y * scale) * canvas.height / height;
+                            return Array.from(context.getImageData(Math.floor(pixelX), Math.floor(pixelY), 1, 1).data);
+                        });
+                    };
                     const endpoint = new URL('/ws/radar', location.href);
                     endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
                     const observed = new WeakSet();
@@ -286,6 +360,13 @@ class WebSocketInterceptionTest {
                     window.phase5Sockets = [];
                     window.phase5Frames = [];
                     window.phase5Aircraft = new Map();
+                    document.addEventListener('radar:frame', event => {
+                        if (!event.detail.snapshot) return;
+                        const snapshot = window.phase5Frames.map(raw => JSON.parse(raw))
+                            .find(frame => frame.type === 'SNAPSHOT' && frame.streamId === event.detail.streamId);
+                        if (snapshot) window.phase5SnapshotPixels = sampleCenters(
+                            document.querySelector('#radar'), snapshot.payload.aircraft);
+                    });
                     EventTarget.prototype.addEventListener = function(type, listener, options) {
                         if (type === 'message' && this.url === endpoint.href && !observed.has(this)) {
                             observed.add(this);
@@ -322,15 +403,7 @@ class WebSocketInterceptionTest {
     private static List<?> pixelSamples(Page page) {
         return (List<?>) page.locator("#radar").evaluate("""
                 canvas => {
-                    // Fixture locations come from browser-delivered messages. Sample known centers only.
-                    const {width, height} = canvas.getBoundingClientRect();
-                    const scale = Math.min(width / 960, height / 640);
-                    const context = canvas.getContext('2d');
-                    return [...window.phase5Aircraft.values()].map(({x, y}) => {
-                        const pixelX = ((width - 960 * scale) / 2 + x * scale) * canvas.width / width;
-                        const pixelY = ((height - 640 * scale) / 2 + y * scale) * canvas.height / height;
-                        return Array.from(context.getImageData(Math.floor(pixelX), Math.floor(pixelY), 1, 1).data);
-                    });
+                    return sampleCenters(canvas, [...window.phase5Aircraft.values()]);
                 }
                 """);
     }
