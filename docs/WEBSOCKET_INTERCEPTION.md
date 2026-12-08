@@ -44,7 +44,7 @@ mvn "-Dtest=WebSocketInterceptionTest,InterceptedFrameTest" test
 mvn clean test
 ```
 
-The integration fixture disables automatic simulation ticks and uses a random loopback port. Manual test ticks still go through the real server and browser. Tests sample Canvas pixels at known fixture positions to check the loading and active visuals. The final clean suite passed 98 tests, including 90 baseline tests and eight Phase 5 cases.
+The integration fixture disables automatic simulation ticks and uses a random loopback port. Manual test ticks still go through the real server and browser. Tests sample Canvas pixels at known fixture positions to check the loading and active visuals. The Phase 5 clean suite passed 98 tests, including 90 baseline tests and eight Phase 5 cases.
 
 ## Observed pass-through frames
 
@@ -67,6 +67,6 @@ The final clean run on December 7, 2026, captured this snapshot and first update
 
 Sequences 1–7 comprised one snapshot and six updates. The interceptor captured and submitted all seven frames, and the browser received the seven original strings in that order. Parsing failures, duplicate or outdated sequences, missing sequences, stream mismatches, and forwarding failures were all zero. The observed Java dispatch preparation range was 0.061–0.819 ms in that run. The reconnect case recorded a browser close with code 4001, then a second connection whose new stream restarted at sequence 1.
 
-## Phase 6 boundary
+## Delay and mutation extensions
 
-Keep incoming capture and diagnostics on the owner thread. Phase 6 can insert a bounded per-connection FIFO between inspection and dispatch, storing monotonic deadlines and cancelling pending work on retirement. Preserve ordering when configured deadlines differ and retain the original payload through to dispatch. Use the immediate pass-through behavior as the regression reference.
+The owner thread dispatches eligible frames from a bounded FIFO with per-connection deadlines. Pass-through keeps the original text. Mutation is optional and applies to a selected frame just before submission. See [Fibonacci timing](FIBONACCI_DELAY.md) and [mathematical corruption](MATHEMATICAL_CORRUPTION_TESTING.md).

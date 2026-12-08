@@ -2,7 +2,7 @@
 
 ## Components and data flow
 
-Spring Boot runs the simulation, serves the dashboard at `/`, and streams aircraft over `/ws/radar`. Phase 5 implements the test-only pass-through route. Scheduled delays and precision automation are planned.
+Spring Boot runs the simulation, serves the dashboard at `/`, and streams aircraft over `/ws/radar`. The test automation injects controlled network and input conditions through a dedicated Chromium page.
 
 ```mermaid
 flowchart LR
@@ -23,10 +23,10 @@ flowchart LR
     State --> Panels["Roster, details and event log"]
   end
   subgraph Tests["Playwright Java test sources"]
-    Driver["Chromium fixture and owner thread"] --> Route["Incoming pass-through route"]
-    Driver --> Pixel["Planned pixel detection"]
-    Pixel --> Mouse["Planned mouse automation"]
-    Mouse --> Breaker["Planned circuit breaker"]
+    Driver["Chromium fixture and owner thread"] --> Route["Incoming pass-through or Fibonacci route"]
+    Driver --> Pixel["Canvas pixel detector"]
+    Pixel --> Mouse["Trusted mouse automation"]
+    Mouse --> Breaker["Custom circuit breaker"]
     Breaker --> Pixel
     Route --> Report["Test report"]
     Breaker --> Report
@@ -42,7 +42,7 @@ flowchart LR
 | --- | --- |
 | Backend | The model, fixture, validator, and simulation service provide immutable aircraft state. One scheduler drives the simulation. The WebSocket handler manages the connection lifecycle, and the session manager orders snapshot registration, ticks and publication. Each connection has its own bounded writer and transport sequence. |
 | Frontend | The WebSocket client checks connection generation and reconnects on protocol errors. The state manager validates incoming messages and maintains the last accepted state. The animation frame manager schedules Canvas paints and records paint generation, sequence and geometry. The renderer draws markers and annotations. The interaction handler maintains hover, pointer capture, tracking offset and confirmation evidence. Diagnostics expose errors, readiness and frame metadata. |
-| Automation | The Chromium fixture owns Playwright, the browser and test context. The pass-through route owns its dedicated page and records frame and connection diagnostics. Fibonacci delivery, mutations, pixel detection, mouse automation, and circuit-breaker recovery are future additions. |
+| Automation | The Chromium fixture owns Playwright, the browser and test context. A dedicated route owns its page, applies Fibonacci deadlines and the optional altitude mutation, and records bounded diagnostics. The browser sampler extracts painted centroids. Playwright sends trusted input, and the breaker gates fresh recovery probes. |
 
 ## WebSocket configuration and lifecycle
 
@@ -117,9 +117,9 @@ sequenceDiagram
 - The session manager serializes snapshot capture, snapshot enqueue and registration under the same lock that covers simulation commit and publishing updates. If a tick wins the lock, its result is already in the fresh snapshot. If registration wins, the update is enqueued after the snapshot. Use this boundary for streaming writes. The writers perform network I/O on separate threads, with neither the simulation lock nor the ordering lock held by the writer.
 - Each connection has one writer and defaults to a FIFO of 64 pending messages plus one possible in-flight send. The server defaults to 16 writer slots, including writers that are closing. Settings are `aeroradar.websocket.queue-capacity`, `max-sessions`, and `send-timeout` under the same prefix. Tomcat’s blocking send and peer-close wait default to 2 seconds in this app. The writer owns all application sends and socket closes for its connection. [Tomcat WebSocket timeout settings](https://tomcat.apache.org/tomcat-10.1-doc/web-socket-howto.html)
 - A full queue retires the connection and clears its pending frames. The writer then closes with code 1013, subject to the in-flight send completing or timing out. If the transport has already failed, the peer can see an abnormal close. Other writers and the scheduler keep running. A normal close or a transport failure also discards pending work. A new connection receives a fresh snapshot and its own sequence. That reset applies to the transport, while global simulation state continues.
-- Backpressure here means the server cannot send to a transport fast enough. A later Playwright route can receive frames promptly and hold them in its own queue without producing server-side network backpressure.
-- Phase 5 installs `Page.routeWebSocket` before navigation, calls `connectToServer`, and registers `onMessage` on the server-side route. Callbacks inspect the original text and submit that same text to the page in callback order. Diagnostics are bounded and each connection tracks its own sequence. [Interception guide](WEBSOCKET_INTERCEPTION.md)
-- Keep Playwright API calls on the browser owner thread. In Phase 6 a scheduled executor may signal that a deadline has elapsed, while the owner will drain eligible frames in FIFO order. Recheck deadlines on wake, bound pending frames, and cancel them on teardown or reconnection. [Playwright Java threading model](https://playwright.dev/java/docs/multithreading)
+- Backpressure here means the server cannot send to a transport fast enough. The Playwright route receives frames promptly and can hold them in its own queue without producing server-side network backpressure.
+- Phase 5 installs `Page.routeWebSocket` before navigation, calls `connectToServer`, and registers `onMessage` on the server-side route. Callbacks inspect the original text. Pass-through submits it unchanged in callback order, and the optional delay and mutation policies handle their own timing and payload diagnostics. Diagnostics are bounded and each connection tracks its own sequence. [Interception guide](WEBSOCKET_INTERCEPTION.md)
+- Keep Playwright API calls on the browser owner thread. The owner-thread wait pumps Playwright and dispatches eligible FIFO heads. Its delay queue is bounded and cancelled on teardown or reconnection. [Playwright Java threading model](https://playwright.dev/java/docs/multithreading)
 - Validate before committing browser state. A malformed payload produces a structured rejection and preserves the last good position, altitude and accepted metadata. Protocol errors resubscribe with a new snapshot. Suppress event callbacks from retired sockets, log errors and keep gray, stale or invalid visuals explicit.
 - One animation loop redraws when state, pointer state, dimensions or freshness changes. An actual gray Canvas frame precedes FIFO release on a later frame. The inbound buffer holds at most 64 frames. Overflow closes the old stream and requests a fresh snapshot through the ordinary reconnect policy.
 
@@ -143,28 +143,9 @@ Each call to `advanceTick()` advances global logical time by one configured tick
 
 The injected clock provides production timestamps, truncated to whole milliseconds. The service retains the prior timestamp when the clock moves backward within a run. Equal timestamps are ordered by revision. A reset samples a new initial clock value, so repeating a run with the same settings and clock inputs reproduces the same records. Spring supplies `Clock.systemUTC()`. The streaming scheduler calls the same explicit tick operation.
 
-## Planned pixel and mouse automation
-
-1. Wait for a fresh `requestAnimationFrame` after a relevant paint and sample `getImageData()` from the backing buffer. Classify opaque pixels within 12 per RGB channel of a marker color in the [data contract](DATA_CONTRACT.md). Use a dark background `#101821`, a grid of `#283848` and light labels `#D8E3EF` so they fall outside the marker ranges. Group adjacent pixels, filter by expected marker area at the current scale, and calculate component centroids. Use isolated fixture positions or associate groups across frames for target identity.
-2. Convert a backing-buffer centroid to viewport CSS pixels using the contemporaneous canvas content rectangle. For a borderless canvas with no rotation or skew, use `left + pixelX / canvas.width * rect.width` and `top + pixelY / canvas.height * rect.height`. Keep border and padding on the wrapper. Invalidate the sample if scrolling, layout, or scaling changes before action. The canvas element reference supplies its geometry and pixels. Aircraft detection uses the sampled color components.
-3. Record `performance.now()` immediately after pixel validation in the browser and correlate it to an attempt ID. Keep the annotation anchored to its aircraft and record its drag offset independently of aircraft motion. Move the mouse to the detected point, verify hover, drag the revealed handle rightward by 15 viewport CSS pixels, and release. Use a distinct confirmation target on the annotation and verify that pointer release during a drag does not confirm it.
-4. If the action finishes early, use a browser-clock deadline or frame signal before issuing the separate click. Record the trusted click handler's `performance.now()` against the same attempt ID and verify **30 ≤ click − validation ≤ 100 ms**. Capture move, down, up, and click events with coordinates for diagnosis. A late or missing click is a failure even when the drag itself succeeded. Do not reset the origin during an attempt.
-
-## Circuit breaker
-
-The breaker belongs to the automation controller. Each operation records the failure reason and restores pointer safety before retry. Start with the proposed limits below, using injectable clocks and thresholds for unit tests.
-
-| State | Conditions and behavior |
-| --- | --- |
-| CLOSED | Permit interactions. Reset the consecutive-failure count on success. Two consecutive recoverable failures open the breaker. A first failure can get one retry from freshly sampled pixels. |
-| OPEN | Reject interaction attempts. Release any held button, clear the old attempt and arm a 250 ms cooldown. After cooldown, wait for a newer compatible painted frame than the failed attempt before admitting a probe. Bound the fresh-frame wait and report exhaustion. |
-| HALF_OPEN | Admit one probe. Recompute centroid, canvas rectangle, scale and annotation grid offsets. Success closes the breaker and resets counters. Failure reopens it. |
-
-Stale frames, coordinate deviations, repaint delays, aircraft movement, pixel failures and timing failures all use the same transition policy. Before committing a gesture, compare the latest paint metadata and pointer target to the validated sample. If the paint has advanced, check the target pixels again. A repaint alone is safe when the target is still active, the geometry is unchanged, and the centroid has moved at most 1 CSS pixel, the proposed tolerance. The extra check does not reset the timing origin. Use a bounded fresh-paint wait, initially 250 ms, and discard samples when the geometry changes. If a move interrupts the gesture, release the button in a `finally` path and ignore drag-release clicks. Default to at most three gesture attempts per interaction, including probes. A fresh attempt gets its own validation timestamp. If pointer release cannot be verified, close the browser context and fail the attempt.
-
 ## Directory structure
 
-The application, backend packages, and their tests use the existing root package. Paths marked planned describe later phases.
+The application, backend packages, and their tests use the existing root package.
 
 ```text
 src/
@@ -193,13 +174,47 @@ src/
       simulation/
       validation/
       websocket/
-      automation/     (planned)
-        browser/
-        websocket/
-        pixel/
-        interaction/
-        resilience/
-        mutation/
-        util/
+      automation/
+        websocket/    Interception, delays and mathematical mutations
+        pixel/        Browser pixel detector adapter
+        pointer/      Trusted gestures and browser timing
+        recovery/     Circuit breaker and probe driver
       integration/    Loopback WebSocket and Chromium dashboard tests
 ```
+
+
+## Automation and full assignment workflow
+
+```mermaid
+sequenceDiagram
+    participant S as Simulator and session FIFO
+    participant R as Playwright owner thread
+    participant B as Browser WebSocket and state store
+    participant C as Canvas draw and pixel observer
+    participant M as Mouse controller and breaker
+    S->>R: Snapshot and ongoing aircraft updates
+    R->>R: Assign independent deadline in connection FIFO
+    R->>B: Send eligible frames in FIFO order
+    B->>C: Paint gray snapshot before active updates
+    C->>M: Read RGBA clusters and map green centroid to viewport
+    M->>C: Trusted hover, press, move 15 px, release and separate click
+    M->>M: Measure click using browser monotonic clock
+    M->>C: Resize fault, require a new paint before probe
+    C->>M: Recalculate grid mapping and return fresh green centroid
+    M->>C: Retry and confirm
+    S->>R: Real altitude update with a valid envelope
+    R->>B: Dispatch selected altitude substitution
+    B->>C: Structured error and preserved accepted aircraft state
+    S->>R: Next valid update for the aircraft
+    R->>B: Forward normally
+    B->>C: Restore active rendering
+```
+
+| Boundary | Design |
+| --- | --- |
+| Fibonacci scheduling | Each connection starts with index 1. Delay is capped at 8 seconds. The owner thread pumps the route and checks independent Java monotonic deadlines before dispatch. |
+| Pixel detection | The last paint is sampled through `requestAnimationFrame` and `getImageData`. Color bands and four-connected components identify cores. The same-stream gray-to-green transition excludes nearby prior green cores and rejects ambiguous matches. |
+| Geometry | The sampler maps each backing centroid to CSS pixels from measured Canvas dimensions. It adds the current rectangle origin for viewport coordinates and removes the letterbox offset to recover logical coordinates. |
+| Input | The Playwright mouse hovers and clicks. The held Canvas drag uses Chromium input via Playwright with HTML drag-and-drop overhead removed. The native events provide one monotonic timing trace and trusted pointer evidence. |
+| Recovery | The custom breaker retires invalid candidates, waits for a new real paint, and allows limited half-open probes before reporting exhaustion. See [the state diagram](CIRCUIT_BREAKER.md). |
+| Corruption | The route changes one field on selected actual updates. It preserves envelope identity and the original message in diagnostics. The frontend reports structured rejection, retains the previous entry, and accepts subsequent valid data. |

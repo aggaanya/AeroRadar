@@ -756,6 +756,96 @@ class WebSocketInterceptionTest {
                 """));
     }
 
+    @Test
+    void demonstratesCompleteAeroRadarAssignment() throws Exception {
+        var mutator = new MathematicalStateMutator("demo-fractional",
+                meta -> meta.sequenceNumber() == 8 && "AR-01".equals(meta.aircraftId()),
+                com.fasterxml.jackson.databind.node.TextNode.valueOf("35000.75"));
+        var pageErrors = new ArrayList<String>();
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = newObservedPage(context);
+            page.onPageError(pageErrors::add);
+            page.onConsoleMessage(message -> {
+                if ("error".equals(message.type())) pageErrors.add(message.text());
+            });
+            observeDiagnostics(page);
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            var pointer = new PrecisionMouseController(page, detector);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard(), 64, frame -> {},
+                    InterceptionMode.FIBONACCI_DELAY, 64, mutator)) {
+                assertEquals(200, page.navigate(dashboard().toString()).status());
+                detector.start();
+                route.await(() -> route.statistics().forwarded() == 1, Duration.ofSeconds(5));
+                page.waitForFunction("() => window.radarPixels.hasGray()");
+                assertThat(page.locator("#loading")).hasText("6");
+                evidence(page, "01-delayed-loading");
+
+                sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() == 2, Duration.ofSeconds(5));
+                var target = detector.await(Duration.ofSeconds(3));
+                assertTrue(target.containsKey("validatedAt"), target.toString());
+                assertEquals("gray", CanvasPixelDetector.map(target.get("loading")).get("kind"));
+                assertEquals("green", CanvasPixelDetector.map(target.get("mark")).get("kind"));
+                page.mouse().move(1, 1);
+                var attempt = pointer.confirm(target);
+                System.out.println("ASSIGNMENT_INPUT " + attempt);
+                assertTrue(attempt.successful(), attempt.toString());
+                assertEquals("AR-01", attempt.aircraftId());
+                assertEquals(15.0, attempt.dragX());
+                assertEquals(0.0, attempt.dragY());
+                assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+                evidence(page, "02-pixel-confirmation");
+
+                page.mouse().move(1, 1);
+                page.addStyleTag(new Page.AddStyleTagOptions().setContent("body { min-height: 1800px; }"));
+                page.setViewportSize(1320, 960);
+                page.evaluate("window.scrollTo(0, 35)");
+                page.waitForFunction("prior => document.querySelector('#radar').width !== prior",
+                        CanvasPixelDetector.map(target.get("rect")).get("bw"));
+                var breaker = new TrackingCircuitBreaker(1, 2);
+                var recovery = new TrackingRecovery(breaker, detector, pointer).confirm(target, Duration.ofSeconds(3));
+                System.out.println("ASSIGNMENT_BREAKER " + breaker.transitions() + " " + recovery);
+                assertEquals("OUTDATED_GEOMETRY", recovery.attempts().getFirst().outcome());
+                assertTrue(recovery.attempts().getLast().successful(), recovery.toString());
+                assertEquals(TrackingCircuitBreaker.State.CLOSED, breaker.state());
+                page.mouse().move(1, 1);
+                assertThat(page.locator("#tracked-callsign")).hasText("AERO01");
+                evidence(page, "03-recovered-tracking");
+
+                var before = trackFields(page);
+                for (int tick = 0; tick < IDS.size(); tick++) sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() == 8, Duration.ofSeconds(12));
+                assertThat(page.locator("#sequence")).hasText("8");
+                assertThat(page.locator("#rejected")).hasText("1");
+                assertThat(page.locator("#aircraft-status")).hasAttribute("title", "INVALID_ALTITUDE_FORMAT");
+                assertEquals(before, trackFields(page));
+                assertEquals(1, route.mutations().size());
+                assertEquals(route.mutations().getFirst().change().replacement(), browserFrames(page).get(7));
+                assertThat(page.locator("#diagnostics")).containsText("INVALID_ALTITUDE_FORMAT");
+                evidence(page, "04-structured-rejection");
+                System.out.println("ASSIGNMENT_REJECTION " + route.mutations().getFirst() + " preserved=" + before);
+
+                for (int tick = 0; tick < IDS.size(); tick++) sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() == 14, Duration.ofSeconds(12));
+                assertThat(page.locator("#aircraft-sequence")).hasText("14");
+                assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+                assertThat(page.locator("#aircraft-status")).hasAttribute("data-status", "ACTIVE");
+                assertThat(page.locator("#active")).hasText("6");
+                assertTrue(pageErrors.isEmpty(), pageErrors.toString());
+                assertEquals(0, route.delayStatistics().overflows());
+                evidence(page, "05-restored-track");
+                System.out.println("ASSIGNMENT_RECOVERED " + trackFields(page) + " " + route.delayStatistics());
+            }
+            assertTrue(page.isClosed());
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    private static void evidence(Page page, String name) {
+        page.screenshot(new Page.ScreenshotOptions().setFullPage(true)
+                .setPath(java.nio.file.Path.of("target", "assignment-evidence", name + ".png")));
+    }
+
     private Page newObservedPage(BrowserContext context) {
         Page page = context.newPage();
         page.setDefaultTimeout(6_000);
@@ -789,8 +879,10 @@ class WebSocketInterceptionTest {
                     EventTarget.prototype.addEventListener = function(type, listener, options) {
                         if (type === 'message' && this.url === endpoint.href && !observed.has(this)) {
                             observed.add(this);
+                            if (window.phase5Sockets.length === 16) window.phase5Sockets.shift();
                             window.phase5Sockets.push(this);
                             addListener.call(this, 'message', event => {
+                                if (window.phase5Frames.length === 64) window.phase5Frames.shift();
                                 window.phase5Frames.push(event.data);
                                 const message = JSON.parse(event.data);
                                 if (message.type === 'SNAPSHOT') window.phase5Aircraft.clear();
