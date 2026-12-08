@@ -4,6 +4,7 @@
     const colors = {gray: [156, 163, 175], green: [55, 229, 138]};
     const maxMove = 22;
     let lastPaint = null;
+    let paintedGeometry = null;
     let previous = null;
     let result = null;
     let lastFailure = "NO_GRAY_TO_ACTIVE_TRANSITION";
@@ -113,7 +114,7 @@
         if (logicalX < 0 || logicalY < 0 || logicalX > logical.width || logicalY > logical.height) {
             return {failure: "TARGET_OUTSIDE_RADAR_GRID"};
         }
-        return {x, y, logicalX, logicalY, mark, loading, rect, paint, validatedAt: performance.now()};
+        return {x, y, logicalX, logicalY, mark, loading, rect, paint, grid: {scale, x: (rect.width - logical.width * scale) / 2, y: (rect.height - logical.height * scale) / 2}, validatedAt: performance.now()};
     }
 
     const near = (a, b, limit = maxMove) => Math.hypot(a.cx - b.cx, a.cy - b.cy) <= limit;
@@ -137,7 +138,10 @@
         return match && target(match.active, after.rect, match.gray, paint, logical);
     }
 
-    document.addEventListener("radar:frame", event => { lastPaint = event.detail; });
+    document.addEventListener("radar:frame", event => {
+        lastPaint = event.detail;
+        paintedGeometry = geometry();
+    });
     function start(logical) {
         if (running) throw Error("Pixel observation is already running");
         running = true;
@@ -168,9 +172,10 @@
     function revalidate(prior, logical, maxAgeMs = 250) {
         const g = geometry();
         if (g.failure) return g;
-        if (performance.now() - prior.validatedAt > maxAgeMs) return {failure: "STALE_DETECTION"};
-        if (!sameBacking(g, prior.rect)) return {failure: "OUTDATED_GEOMETRY"};
         if (lastPaint?.streamId !== prior.paint.streamId) return {failure: "STALE_STREAM"};
+        if (!sameBacking(g, prior.rect)) return {failure: "OUTDATED_GEOMETRY"};
+        if (performance.now() - prior.validatedAt > maxAgeMs) return {failure: "STALE_DETECTION"};
+        if (!paintedGeometry || !sameBacking(g, paintedGeometry)) return {failure: "FRESH_PAINT_REQUIRED"};
         const sx = g.bw / g.width;
         const sy = g.bh / g.height;
         const padding = maxMove + radius + 2;
@@ -186,8 +191,28 @@
             : target(green[0], local.rect, prior.loading, lastPaint, logical);
     }
 
+
+    function recover(prior, logical) {
+        const g = geometry();
+        if (g.failure) return g;
+        if (lastPaint?.streamId !== prior.paint.streamId) return {failure: "STALE_STREAM"};
+        if (lastPaint.frame <= prior.paint.frame || !paintedGeometry ||
+                !sameBacking(g, paintedGeometry)) return {failure: "FRESH_PAINT_REQUIRED"};
+        const live = sample(g);
+        if (live.failure) return live;
+        if (live.ambiguous) return {failure: "AMBIGUOUS_CLUSTER"};
+        const scale = Math.min(g.width / logical.width, g.height / logical.height);
+        const fitX = (g.width - logical.width * scale) / 2;
+        const fitY = (g.height - logical.height * scale) / 2;
+        // A pixel-derived logical hint restricts association. The actual center comes from the fresh bitmap.
+        const hint = {cx: fitX + prior.logicalX * scale, cy: fitY + prior.logicalY * scale};
+        const green = live.markers.filter(mark => mark.kind === "green" && near(mark, hint));
+        if (green.length > 1) return {failure: "AMBIGUOUS_CLUSTER"};
+        return green.length === 0 ? {failure: "ACTIVE_CLUSTER_MISSING"} :
+            target(green[0], live.rect, prior.loading, lastPaint, logical);
+    }
     window.radarPixels = Object.freeze({
-        start, revalidate, stop: () => { running = false; },
+        start, revalidate, recover, stop: () => { running = false; },
         result: () => result, hasGray: () => previous?.markers.some(mark => mark.kind === "gray"), status: () => lastFailure,
         color, clusters
     });

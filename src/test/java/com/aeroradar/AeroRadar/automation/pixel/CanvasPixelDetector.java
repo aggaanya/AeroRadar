@@ -55,6 +55,30 @@ public final class CanvasPixelDetector {
                 Map.of("target", target, "logical", logical, "maxAge", (double) maxAge.toMillis())));
     }
 
+    public Map<String, Object> awaitRecovery(Map<String, Object> previous, Duration timeout) {
+        if (page.isClosed()) return Map.of("failure", "PAGE_CLOSED");
+        try {
+            var candidate = page.waitForFunction("""
+                    ({previous, logical}) => {
+                        const candidate = window.radarPixels.recover(previous, logical);
+                        return !candidate.failure || candidate.failure === "STALE_STREAM" ? candidate : false;
+                    }
+                    """, Map.of("previous", previous, "logical", logical),
+                    new Page.WaitForFunctionOptions().setTimeout(timeout.toMillis()));
+            try {
+                return map(candidate.jsonValue());
+            } finally {
+                candidate.dispose();
+            }
+        } catch (com.microsoft.playwright.TimeoutError expired) {
+            return map(page.evaluate("({previous, logical}) => window.radarPixels.recover(previous, logical)",
+                    Map.of("previous", previous, "logical", logical)));
+        } catch (com.microsoft.playwright.PlaywrightException failure) {
+            if (page.isClosed()) return Map.of("failure", "PAGE_CLOSED");
+            throw failure;
+        }
+    }
+
     public void stop() {
         page.evaluate("() => window.radarPixels.stop()");
     }

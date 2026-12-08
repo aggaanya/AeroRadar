@@ -2,6 +2,8 @@ package com.aeroradar.AeroRadar.integration;
 
 import com.aeroradar.AeroRadar.automation.pixel.CanvasPixelDetector;
 import com.aeroradar.AeroRadar.automation.pointer.PrecisionMouseController;
+import com.aeroradar.AeroRadar.automation.recovery.TrackingCircuitBreaker;
+import com.aeroradar.AeroRadar.automation.recovery.TrackingRecovery;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptedFrame;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptionMode;
 import com.aeroradar.AeroRadar.automation.websocket.DelayedFrame;
@@ -39,6 +41,7 @@ import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertTha
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDOM_PORT;
@@ -503,6 +506,141 @@ class WebSocketInterceptionTest {
             }
         }
         assertEquals(8, attempts.stream().filter(PrecisionMouseController.Attempt::successful).count(), attempts.toString());
+    }
+
+    @Test
+    void opensOnResizedGeometryAndRecoversWithAFreshScrolledCanvasPaint() {
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = newObservedPage(context);
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            var pointer = new PrecisionMouseController(page, detector);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                var target = detectFirstUpdate(page, detector);
+                page.addStyleTag(new Page.AddStyleTagOptions().setContent("body { min-height: 1800px; }"));
+                page.setViewportSize(1320, 960);
+                page.evaluate("window.scrollTo(0, 35)");
+                page.waitForFunction("prior => document.querySelector('#radar').width !== prior",
+                        CanvasPixelDetector.map(target.get("rect")).get("bw"));
+
+                var breaker = new TrackingCircuitBreaker(1, 2);
+                var recovered = new TrackingRecovery(breaker, detector, pointer).confirm(target, Duration.ofSeconds(3));
+                System.out.println("PHASE9_TRANSITIONS " + breaker.transitions());
+                System.out.println("PHASE9_RECOVERY " + recovered);
+                assertEquals("OUTDATED_GEOMETRY", recovered.attempts().getFirst().outcome());
+                assertTrue(recovered.attempts().getFirst().events().isEmpty());
+                assertNull(recovered.terminalReason());
+                assertEquals(TrackingCircuitBreaker.State.CLOSED, breaker.state());
+                assertTrue(recovered.attempts().getLast().successful(), recovered.toString());
+                assertEquals("AR-01", recovered.attempts().getLast().aircraftId());
+                assertNotEquals(target.get("rect"), recovered.attempts().getLast().target().get("rect"));
+                assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+                assertThat(page.locator("#tracked-callsign")).hasText("AERO01");
+                page.screenshot(new Page.ScreenshotOptions().setPath(java.nio.file.Path.of("target/tracking-recovery.png")));
+            }
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    @Test
+    void refusesAnObsoleteCandidateAfterRealWebSocketReconnect() {
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = newObservedPage(context);
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            var pointer = new PrecisionMouseController(page, detector);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                var target = detectFirstUpdate(page, detector);
+                page.evaluate("window.phase5Sockets[0].close(4001, 'Replace candidate stream')");
+                route.await(() -> route.statistics().connectionsOpened() == 2, Duration.ofSeconds(5));
+                assertThat(page.locator("#sequence")).hasText("1");
+                assertEquals("STALE_STREAM", detector.revalidate(target, Duration.ofSeconds(5)).get("failure"));
+                var breaker = new TrackingCircuitBreaker(1, 2);
+                breaker.failed("RECONNECTING", true);
+                var retired = new TrackingRecovery(breaker, detector, pointer).confirm(target, Duration.ofSeconds(2));
+                assertEquals("STALE_STREAM", retired.terminalReason());
+                assertTrue(retired.attempts().isEmpty());
+                assertThat(page.locator("#track-mode")).hasText("No target");
+            }
+        }
+    }
+
+    @Test
+    void rejectsMovementDuringTheGestureAndWaitsForANewerPaint() {
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = context.newPage();
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            var pointer = new PrecisionMouseController(page, detector);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                var target = detectFirstUpdate(page, detector);
+                assertEquals("FRESH_PAINT_REQUIRED", detector.awaitRecovery(target, Duration.ofMillis(150)).get("failure"));
+                page.mouse().move(1, 1);
+                // Independently show that the original result cannot meet a zero-age freshness policy.
+                assertEquals("STALE_DETECTION", detector.revalidate(target, Duration.ZERO).get("failure"));
+                var fresh = detector.revalidate(target, Duration.ofSeconds(2));
+                var deviated = pointer.confirm(fresh, () -> {
+                    for (int tick = 0; tick < IDS.size(); tick++) sessions.advanceTick();
+                    assertThat(page.locator("#sequence")).hasText("8");
+                });
+                assertEquals("TARGET_MOVED", deviated.outcome(), deviated.toString());
+                assertTrue(deviated.events().stream().noneMatch(event -> "confirmation-click".equals(event.get("type"))));
+                page.mouse().move(1, 1);
+                var breaker = new TrackingCircuitBreaker(1, 2);
+                breaker.failed(deviated.outcome(), true);
+                var recovered = new TrackingRecovery(breaker, detector, pointer).confirm(target, Duration.ofSeconds(3));
+                System.out.println("PHASE9_MOVEMENT " + deviated.outcome() + " " + recovered + " " + breaker.transitions());
+                assertNull(recovered.terminalReason());
+                assertTrue(recovered.attempts().getLast().successful(), recovered.toString());
+                assertEquals("AR-01", recovered.attempts().getLast().aircraftId());
+                assertTrue(PrecisionMouseController.number(recovered.attempts().getLast().target(), "x")
+                        > PrecisionMouseController.number(target, "x"));
+            }
+        }
+    }
+
+    private Map<String, Object> detectFirstUpdate(Page page, CanvasPixelDetector detector) {
+        detector.start();
+        page.waitForFunction("() => window.radarPixels.hasGray()");
+        sessions.advanceTick();
+        var target = detector.await(Duration.ofSeconds(4));
+        assertTrue(target.containsKey("validatedAt"), target.toString());
+        return target;
+    }
+
+    @Test
+    void interruptedRealPointerPressReleasesWithoutConfirmingOrChangingTheOffset() {
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = context.newPage();
+            page.addInitScript("""
+                    window.cleanupEvents = [];
+                    document.addEventListener('pointerup', event => window.cleanupEvents.push({
+                        trusted: event.isTrusted, buttons: event.buttons, id: event.pointerId
+                    }));
+                    """);
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            var pointer = new PrecisionMouseController(page, detector);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                var target = detectFirstUpdate(page, detector);
+                var failed = pointer.confirm(target, () -> {
+                    throw new com.microsoft.playwright.PlaywrightException("Controlled interruption after real press");
+                });
+                assertEquals("INPUT_FAILED", failed.outcome());
+                assertTrue(failed.events().stream().anyMatch(event -> "pointer-down".equals(event.get("type"))));
+                assertTrue(failed.events().stream().noneMatch(event -> "confirmation-click".equals(event.get("type"))));
+                assertEquals(0.0, failed.dragX());
+                assertEquals(0.0, failed.dragY());
+                assertEquals(Boolean.TRUE, page.evaluate("""
+                        () => {
+                            const event = cleanupEvents.at(-1);
+                            return event.trusted && event.buttons === 0 &&
+                                !document.querySelector('#radar').hasPointerCapture(event.id);
+                        }
+                        """));
+                assertThat(page.locator("#track-mode")).not().hasText("Tracking confirmed");
+            }
+        }
     }
 
     private Page newObservedPage(BrowserContext context) {

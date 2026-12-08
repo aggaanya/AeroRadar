@@ -40,6 +40,10 @@ public final class PrecisionMouseController {
     }
 
     public Attempt confirm(Map<String, Object> detection) {
+        return confirm(detection, () -> {});
+    }
+
+    public Attempt confirm(Map<String, Object> detection, Runnable afterPress) {
         if (page.isClosed()) return result("PAGE_CLOSED", detection, List.of());
         Map<String, Object> target = detector.revalidate(detection, MAX_TARGET_AGE);
         if (target.containsKey("failure")) return result(target.get("failure").toString(), detection, List.of());
@@ -54,6 +58,7 @@ public final class PrecisionMouseController {
             mouse.move(x, y);
             pressed = true;
             mouse.down();
+            afterPress.run();
             mouse.move(x + DRAG_X, y);
             mouse.up();
             pressed = false;
@@ -73,7 +78,23 @@ public final class PrecisionMouseController {
         } catch (PlaywrightException inputFailure) {
             failure = page.isClosed() ? "PAGE_CLOSED" : "INPUT_FAILED";
         } finally {
-            if (pressed && !page.isClosed()) mouse.up();
+            if (pressed && !page.isClosed()) {
+                try {
+                    // Retire the gesture as a drag at its original offset so releasing cannot select it.
+                    mouse.move(x + DRAG_X, y);
+                    mouse.move(x, y);
+                } catch (PlaywrightException interrupted) {
+                    failure = "INPUT_CLEANUP_FAILED";
+                } finally {
+                    if (!page.isClosed()) {
+                        try {
+                            mouse.up();
+                        } catch (PlaywrightException interrupted) {
+                            failure = "INPUT_CLEANUP_FAILED";
+                        }
+                    }
+                }
+            }
         }
         return result(failure, target, page.isClosed() ? List.of() : trace(validatedAt));
     }
