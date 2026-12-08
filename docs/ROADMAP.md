@@ -1,6 +1,6 @@
 # AeroRadar development roadmap
 
-Phases 0–7 are complete. Phase 8, precision mouse automation, is next.
+Phases 0–8 are complete. Phase 9, circuit breaker and coordinate recovery, is next.
 
 | Phase | Objective | Deliverables | Dependencies | Acceptance criteria | Planned tests or existing evidence |
 | --- | --- | --- | --- | --- | --- |
@@ -12,7 +12,7 @@ Phases 0–7 are complete. Phase 8, precision mouse automation, is next.
 | 5. WebSocket interception | Route actual server frames through the test harness | Incoming-only Playwright route, bounded diagnostics and connection cleanup | Phases 3 and 4 | Original strings arrive exactly once and in order, with fresh reconnect state and real Canvas rendering. | WS-03 and all eight Phase 5 cases passed. Clean suite passed 98 tests. |
 | 6. Fibonacci network delays | Model variable delivery delays without blocking browser events | Configurable sequence, bounded FIFO scheduler and delay report | Phase 5 | Correct delay sequence and cap. FIFO order holds during bursts and browser events keep flowing. | DEL-01 to DEL-03 passed. Clean suite passed 103 tests. |
 | 7. Pixel-based aircraft detection | Locate painted aircraft and identify loading-to-active changes | Animation-frame sampler, RGB grouping, centroids and coordinate utility | Phases 4 and 6 | Actual pixel evidence identifies aircraft and converts scaled coordinates accurately. | PIX-01 to PIX-03 verified. Clean suite passed 105 tests. |
-| 8. Precision mouse automation | Hover, drag and confirm within the measured window | Mouse controller and browser-clock instrumentation | Phase 7 | Annotation moves +15 CSS px on X and a trusted click passes the inclusive 30–100 ms check. | PTR-01 to PTR-03 |
+| 8. Precision mouse automation | Hover, drag and confirm within the measured window | Mouse controller and browser-clock instrumentation | Phase 7 | Annotation moves +15 CSS px on X and a trusted click passes the inclusive 30–100 ms check. | PTR-01 to PTR-03 verified. Eight real browser trials met the timing window. |
 | 9. Circuit breaker and race-condition handling | Recover from stale, moved and invalid interaction frames | Three-state breaker, fault injection, fresh-frame recovery and safe pointer release | Phases 7 and 8 | Failures are classified, retries are bounded, and probes use updated frames, coordinates and offsets. | RES-01 to RES-03 |
 | 10. Mathematical state corruption testing | Expose silent corruption at the validation boundary | Test-only mutations, rejection evidence and atomic state assertions | Phases 2, 4 and 5 | Fractional and exponent strings are rejected, last good state is preserved, and valid data recovers. | MUT-01 to MUT-03 |
 | 11. Final testing and submission documentation | Package a reproducible local Q1 demonstration | Final README, test instructions, results and diagnostics | Phases 2–10 | Clean execution reproduces measured outcomes and cleanup. Submission links requirements to test results and documents limitations. | Full regression suite, LIFE-01, report review |

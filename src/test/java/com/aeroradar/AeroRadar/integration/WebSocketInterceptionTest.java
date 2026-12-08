@@ -1,6 +1,7 @@
 package com.aeroradar.AeroRadar.integration;
 
 import com.aeroradar.AeroRadar.automation.pixel.CanvasPixelDetector;
+import com.aeroradar.AeroRadar.automation.pointer.PrecisionMouseController;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptedFrame;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptionMode;
 import com.aeroradar.AeroRadar.automation.websocket.DelayedFrame;
@@ -434,6 +435,74 @@ class WebSocketInterceptionTest {
                 detector.stop();
             }
         }
+    }
+
+    @Test
+    void repeatsTrustedPixelDrivenHoverDragAndSeparateConfirmation() throws Exception {
+        var attempts = new ArrayList<PrecisionMouseController.Attempt>();
+        for (int trial = 0; trial < 8; trial++) {
+            if (trial > 0) resetSimulation();
+            var mode = trial == 4 ? InterceptionMode.FIBONACCI_DELAY : InterceptionMode.PASS_THROUGH;
+            try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+                Page page = newObservedPage(context);
+                var detector = new CanvasPixelDetector(page, 960, 640);
+                var pointer = new PrecisionMouseController(page, detector);
+                try (var route = new RadarWebSocketInterceptor(page, dashboard(), mode)) {
+                    page.navigate(dashboard().toString());
+                    if (trial % 2 == 1) page.setViewportSize(1200, 900);
+                    detector.start();
+                    route.await(() -> route.statistics().forwarded() == 1, Duration.ofSeconds(5));
+                    page.waitForFunction("() => window.phase5SnapshotPixels != null");
+                    // Ensure the detector observed the gray frame before allowing the first update.
+                    page.waitForFunction("() => window.radarPixels.hasGray()");
+                    sessions.advanceTick();
+                    route.await(() -> route.statistics().forwarded() == 2, Duration.ofSeconds(5));
+                    var target = detector.await(Duration.ofSeconds(3));
+                    PrecisionMouseController.Attempt attempt;
+                    if (target.containsKey("failure")) {
+                        attempt = new PrecisionMouseController.Attempt(target.get("failure").toString(),
+                                target, List.of(), null, null, null, null);
+                    } else {
+                        // Start with a neutral real pointer position before validating the attempt's target.
+                        page.mouse().move(1, 1);
+                        attempt = pointer.confirm(target);
+                    }
+                    attempts.add(attempt);
+                    System.out.printf(java.util.Locale.ROOT, "PHASE8 %d %s %s dx=%s dy=%s%n",
+                            trial + 1, attempt.outcome(), attempt.elapsedMillis(), attempt.dragX(), attempt.dragY());
+                    if (attempt.successful() || "TIMING_VIOLATION".equals(attempt.outcome())) {
+                        assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+                        assertThat(page.locator("#tracked-callsign")).hasText("AERO01");
+                        assertThat(page.locator("#diagnostics")).containsText("Tracking confirmed");
+                        assertEquals("AR-01", attempt.aircraftId());
+                        assertEquals(15, attempt.dragX(), 1);
+                        assertEquals(0, attempt.dragY(), 1);
+                        var update = json.readTree(route.frames().getLast().rawJson()).at("/payload/aircraft");
+                        assertThat(page.locator("#altitude")).hasText("35,000 ft");
+                        assertThat(page.locator("#heading")).hasText(String.format(java.util.Locale.ROOT, "%03d\u00B0", update.get("heading").asInt()));
+                        assertThat(page.locator("#speed")).hasText(update.get("speed").asText() + " kt");
+                        assertThat(page.locator("#coordinate-x")).hasText(update.get("x").asText());
+                        assertThat(page.locator("#coordinate-y")).hasText("120");
+                        page.mouse().move(1, 1);
+                        assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+                        if (mode == InterceptionMode.FIBONACCI_DELAY) {
+                            page.screenshot(new Page.ScreenshotOptions().setPath(
+                                    java.nio.file.Path.of("target/precision-tracking.png")));
+                            System.out.println("PHASE8_TRACE " + attempt);
+                        }
+                        if (trial == 1) {
+                            for (int index = 0; index < IDS.size(); index++) sessions.advanceTick();
+                            assertThat(page.locator("#sequence")).hasText("8");
+                            assertThat(page.locator("#aircraft-sequence")).hasText("8");
+                            assertThat(page.locator("#track-mode")).hasText("Tracking confirmed");
+                        }
+                    } else {
+                        System.out.println("PHASE8_TRACE " + attempt);
+                    }
+                }
+            }
+        }
+        assertEquals(8, attempts.stream().filter(PrecisionMouseController.Attempt::successful).count(), attempts.toString());
     }
 
     private Page newObservedPage(BrowserContext context) {

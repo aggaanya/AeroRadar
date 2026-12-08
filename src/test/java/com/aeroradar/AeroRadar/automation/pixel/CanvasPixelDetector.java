@@ -24,6 +24,10 @@ public final class CanvasPixelDetector {
         }
     }
 
+    public Map<String, Integer> logicalDimensions() {
+        return logical;
+    }
+
     public void start() {
         page.evaluate("logical => window.radarPixels.start(logical)", logical);
     }

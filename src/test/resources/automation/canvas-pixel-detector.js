@@ -188,7 +188,7 @@
 
     window.radarPixels = Object.freeze({
         start, revalidate, stop: () => { running = false; },
-        result: () => result, status: () => lastFailure,
+        result: () => result, hasGray: () => previous?.markers.some(mark => mark.kind === "gray"), status: () => lastFailure,
         color, clusters
     });
 })();
