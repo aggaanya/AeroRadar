@@ -1,3 +1,5 @@
+import {backendUrl} from "./config.js";
+
 export class RadarSocket {
     #policy;
     #handlers;
@@ -20,8 +22,9 @@ export class RadarSocket {
         this.#handlers.begin();
         this.#handlers.status(this.#attempts ? "RECONNECTING" : "CONNECTING");
         this.#handlers.event("websocket-connecting", {generation});
-        const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-        const socket = new WebSocket(protocol + "//" + location.host + "/ws/radar");
+        const endpoint = backendUrl("/ws/radar");
+        endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+        const socket = new WebSocket(endpoint);
         this.#socket = socket;
         const current = () => this.#generation === generation && this.#socket === socket;
         socket.addEventListener("open", () => {

@@ -3,10 +3,12 @@ package com.aeroradar.AeroRadar.config;
 import com.aeroradar.AeroRadar.simulation.SimulationScheduler;
 import com.aeroradar.AeroRadar.websocket.RadarSessionManager;
 import com.aeroradar.AeroRadar.websocket.RadarWebSocketHandler;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -25,13 +27,23 @@ import java.util.Map;
 public class RadarWebSocketConfiguration implements WebSocketConfigurer {
     private final RadarWebSocketHandler handler;
 
-    public RadarWebSocketConfiguration(RadarWebSocketHandler handler) {
+    private final ProductionWebConfiguration production;
+
+    public RadarWebSocketConfiguration(RadarWebSocketHandler handler,
+                                       ObjectProvider<ProductionWebConfiguration> production) {
         this.handler = handler;
+        this.production = production.getIfAvailable();
     }
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        registry.addHandler(handler, "/ws/radar").addInterceptors(new LoopbackHandshake());
+        var endpoint = registry.addHandler(handler, "/ws/radar");
+        if (production == null) {
+            endpoint.addInterceptors(new LoopbackHandshake());
+        } else {
+            String origin = production.frontendOrigin();
+            endpoint.setAllowedOrigins(origin).addInterceptors(new ExactOriginHandshake(origin));
+        }
     }
 
     @Bean
@@ -40,22 +52,38 @@ public class RadarWebSocketConfiguration implements WebSocketConfigurer {
         return new SimulationScheduler(properties.tickDuration(), enabled, sessions::advanceTick);
     }
 
-    private static class LoopbackHandshake implements HandshakeInterceptor {
+    private record ExactOriginHandshake(String origin) implements HandshakePolicy {
         @Override
-        public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
-                                       WebSocketHandler handler, Map<String, Object> attributes) {
+        public boolean allows(ServerHttpRequest request) {
+            return java.util.List.of(origin).equals(request.getHeaders().get(HttpHeaders.ORIGIN));
+        }
+    }
+
+    private static class LoopbackHandshake implements HandshakePolicy {
+        @Override
+        public boolean allows(ServerHttpRequest request) {
             InetSocketAddress remote = request.getRemoteAddress();
             String host = request.getURI().getHost();
-            boolean local = remote != null && remote.getAddress() != null && remote.getAddress().isLoopbackAddress()
+            return remote != null && remote.getAddress() != null && remote.getAddress().isLoopbackAddress()
                     && ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host));
-            if (!local) {
+        }
+    }
+
+    private interface HandshakePolicy extends HandshakeInterceptor {
+        boolean allows(ServerHttpRequest request);
+
+        @Override
+        default boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
+                                       WebSocketHandler handler, Map<String, Object> attributes) {
+            boolean allowed = allows(request);
+            if (!allowed) {
                 response.setStatusCode(HttpStatus.FORBIDDEN);
             }
-            return local;
+            return allowed;
         }
 
         @Override
-        public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
+        default void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                    WebSocketHandler handler, Exception exception) {
         }
     }

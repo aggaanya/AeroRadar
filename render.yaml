@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: aeroradar-backend
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: FRONTEND_ORIGIN
+        sync: false

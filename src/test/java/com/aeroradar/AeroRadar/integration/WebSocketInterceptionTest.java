@@ -601,6 +601,35 @@ class WebSocketInterceptionTest {
         }
     }
 
+    @Test
+    void recoversExpiredPixelValidationWithoutAGeometryChange() {
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = context.newPage();
+            var detector = new CanvasPixelDetector(page, 960, 640);
+            var pointer = new PrecisionMouseController(page, detector);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard())) {
+                openDashboard(page);
+                var target = detectFirstUpdate(page, detector);
+                page.waitForFunction("validatedAt => performance.now() - validatedAt > 250",
+                        target.get("validatedAt"));
+                var expired = pointer.confirm(target);
+                assertEquals("STALE_DETECTION", expired.outcome());
+                assertTrue(expired.events().isEmpty());
+
+                var breaker = new TrackingCircuitBreaker(1, 2);
+                breaker.failed(expired.outcome(), true);
+                sessions.advanceTick();
+                var recovered = new TrackingRecovery(breaker, detector, pointer).confirm(target, Duration.ofSeconds(3));
+                var probe = recovered.attempts().getLast();
+                assertTrue(probe.successful(), recovered.toString());
+                assertEquals("AR-01", probe.aircraftId());
+                assertEquals(target.get("rect"), probe.target().get("rect"));
+                assertNotEquals(target.get("paint"), probe.target().get("paint"));
+                assertEquals(TrackingCircuitBreaker.State.CLOSED, breaker.state());
+            }
+        }
+    }
+
     private Map<String, Object> detectFirstUpdate(Page page, CanvasPixelDetector detector) {
         detector.start();
         page.waitForFunction("() => window.radarPixels.hasGray()");
@@ -779,6 +808,7 @@ class WebSocketInterceptionTest {
                 page.waitForFunction("() => window.radarPixels.hasGray()");
                 assertThat(page.locator("#loading")).hasText("6");
                 evidence(page, "01-delayed-loading");
+                page.mouse().move(1, 1);
 
                 sessions.advanceTick();
                 route.await(() -> route.statistics().forwarded() == 2, Duration.ofSeconds(5));
@@ -786,7 +816,6 @@ class WebSocketInterceptionTest {
                 assertTrue(target.containsKey("validatedAt"), target.toString());
                 assertEquals("gray", CanvasPixelDetector.map(target.get("loading")).get("kind"));
                 assertEquals("green", CanvasPixelDetector.map(target.get("mark")).get("kind"));
-                page.mouse().move(1, 1);
                 var attempt = pointer.confirm(target);
                 System.out.println("ASSIGNMENT_INPUT " + attempt);
                 assertTrue(attempt.successful(), attempt.toString());

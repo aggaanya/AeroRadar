@@ -73,3 +73,8 @@ On 8 December 2026, the clean suite passed 120 tests with no failures, errors or
 - [Interview guide](docs/INTERVIEW_GUIDE.md)
 - [Test cases](docs/TEST_CASES.md)
 - [Roadmap](docs/ROADMAP.md)
+
+
+## Vercel and Render deployment
+
+Vercel builds the canonical static dashboard and publishes it from `target/vercel`. The Render production profile runs the read-only simulator and serves HTTPS configuration and WSS through Render's TLS proxy. Follow the [deployment guide](docs/DEPLOYMENT_GUIDE.md) for the single-repository setup, exact platform settings, origin policy, smoke tests, and rollback.
