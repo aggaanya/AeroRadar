@@ -1,6 +1,8 @@
 package com.aeroradar.AeroRadar.automation.pointer;
 
 import com.aeroradar.AeroRadar.automation.pixel.CanvasPixelDetector;
+import com.google.gson.JsonObject;
+import com.microsoft.playwright.CDPSession;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
 
@@ -15,6 +17,7 @@ public final class PrecisionMouseController {
     private static final Duration MAX_TARGET_AGE = Duration.ofMillis(250);
 
     private final Page page;
+    private final CDPSession input;
     private final CanvasPixelDetector detector;
 
     public record Attempt(String outcome, Map<String, Object> target, List<Map<String, Object>> events,
@@ -26,6 +29,8 @@ public final class PrecisionMouseController {
 
     public PrecisionMouseController(Page page, CanvasPixelDetector detector) {
         this.page = page;
+        // This session follows the dedicated page's lifetime. Native Canvas drags do not use HTML drag-and-drop.
+        this.input = page.context().newCDPSession(page);
         this.detector = detector;
         page.addInitScript("""
                 (() => {
@@ -57,10 +62,10 @@ public final class PrecisionMouseController {
         try {
             mouse.move(x, y);
             pressed = true;
-            mouse.down();
+            dispatch("mousePressed", x, y, 1);
             afterPress.run();
-            mouse.move(x + DRAG_X, y);
-            mouse.up();
+            dispatch("mouseMoved", x + DRAG_X, y, 1);
+            dispatch("mouseReleased", x + DRAG_X, y, 0);
             pressed = false;
 
             // Wait against the original browser timestamp. The second sample only checks freshness.
@@ -81,14 +86,14 @@ public final class PrecisionMouseController {
             if (pressed && !page.isClosed()) {
                 try {
                     // Retire the gesture as a drag at its original offset so releasing cannot select it.
-                    mouse.move(x + DRAG_X, y);
-                    mouse.move(x, y);
+                    dispatch("mouseMoved", x + DRAG_X, y, 1);
+                    dispatch("mouseMoved", x, y, 1);
                 } catch (PlaywrightException interrupted) {
                     failure = "INPUT_CLEANUP_FAILED";
                 } finally {
                     if (!page.isClosed()) {
                         try {
-                            mouse.up();
+                            dispatch("mouseReleased", x, y, 0);
                         } catch (PlaywrightException interrupted) {
                             failure = "INPUT_CLEANUP_FAILED";
                         }
@@ -97,6 +102,17 @@ public final class PrecisionMouseController {
             }
         }
         return result(failure, target, page.isClosed() ? List.of() : trace(validatedAt));
+    }
+
+    private void dispatch(String type, double x, double y, int buttons) {
+        var event = new JsonObject();
+        event.addProperty("type", type);
+        event.addProperty("x", x);
+        event.addProperty("y", y);
+        event.addProperty("button", "left");
+        event.addProperty("buttons", buttons);
+        if (!"mouseMoved".equals(type)) event.addProperty("clickCount", 1);
+        input.send("Input.dispatchMouseEvent", event);
     }
 
     private static String clickRejection(Map<String, Object> target, Map<String, Object> current) {

@@ -5,6 +5,7 @@ import com.aeroradar.AeroRadar.automation.pointer.PrecisionMouseController;
 import com.aeroradar.AeroRadar.automation.recovery.TrackingCircuitBreaker;
 import com.aeroradar.AeroRadar.automation.recovery.TrackingRecovery;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptedFrame;
+import com.aeroradar.AeroRadar.automation.websocket.MathematicalStateMutator;
 import com.aeroradar.AeroRadar.automation.websocket.InterceptionMode;
 import com.aeroradar.AeroRadar.automation.websocket.DelayedFrame;
 import com.aeroradar.AeroRadar.automation.websocket.RadarWebSocketInterceptor;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -641,6 +643,117 @@ class WebSocketInterceptionTest {
                 assertThat(page.locator("#track-mode")).not().hasText("Tracking confirmed");
             }
         }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"fractional,35000.75", "scientific,1e+7", "leading-zero,035000"})
+    void rejectsRealMathematicalMutationsAndPreservesTheAcceptedTrack(String mutationId, String invalid) throws Exception {
+        var selectedStream = new java.util.concurrent.atomic.AtomicReference<String>();
+        var mode = "fractional".equals(mutationId) ? InterceptionMode.FIBONACCI_DELAY : InterceptionMode.PASS_THROUGH;
+        var mutator = new MathematicalStateMutator(mutationId,
+                metadata -> metadata.streamId().equals(selectedStream.get()) && metadata.sequenceNumber() == 8
+                        && "AR-01".equals(metadata.aircraftId()),
+                com.fasterxml.jackson.databind.node.TextNode.valueOf(invalid));
+        try (BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1440, 960))) {
+            Page page = newObservedPage(context);
+            var pageErrors = new ArrayList<String>();
+            page.onPageError(pageErrors::add);
+            observeDiagnostics(page);
+            try (var route = new RadarWebSocketInterceptor(page, dashboard(), 64, frame -> {}, mode, 64, mutator)) {
+                page.navigate(dashboard().toString());
+                route.await(() -> route.statistics().forwarded() == 1, Duration.ofSeconds(5));
+                assertThat(page.locator("#sequence")).hasText("1");
+                selectedStream.set(route.frames().getFirst().metadata().streamId());
+                sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() == 2, Duration.ofSeconds(5));
+                assertThat(page.locator("#sequence")).hasText("2");
+
+                page.getByRole(com.microsoft.playwright.options.AriaRole.BUTTON,
+                        new Page.GetByRoleOptions().setName("AERO01")).click();
+                assertThat(page.locator("#tracked-callsign")).hasText("AERO01");
+                var before = trackFields(page);
+                var previousAircraft = page.evaluate("window.phase5Aircraft.get('AR-01')");
+                for (int index = 0; index < IDS.size(); index++) sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() == 8, Duration.ofSeconds(12));
+                assertThat(page.locator("#sequence")).hasText("8");
+                assertThat(page.locator("#aircraft-status")).hasAttribute("data-status", "ERROR");
+                assertThat(page.locator("#aircraft-status")).hasAttribute("title", "INVALID_ALTITUDE_FORMAT");
+                assertThat(page.locator("#rejected")).hasText("1");
+                assertThat(page.locator("#active")).hasText("5");
+                assertThat(page.locator("#roster tr[data-aircraft-id='AR-01']")).containsText("35,000 ft");
+                assertEquals(before, trackFields(page), "Any field change is silent corruption");
+                assertEquals(List.of(List.of(251, 92, 102, 255)), page.locator("#radar").evaluate(
+                        "(canvas, previous) => sampleCenters(canvas, [previous])", previousAircraft));
+                var error = CanvasPixelDetector.map(page.evaluate("""
+                        window.mutationDiagnostics.find(event => event.type === 'aircraft-state-rejected')
+                        """));
+                assertEquals(invalid, error.get("receivedValue"));
+                assertEquals("INVALID_ALTITUDE_FORMAT", error.get("code"));
+                assertEquals("altitude", error.get("field"));
+                assertEquals("AR-01", error.get("aircraftId"));
+                assertEquals(8, error.get("sequenceNumber"));
+                assertEquals(2, error.get("lastAcceptedSequenceNumber"));
+                assertEquals(selectedStream.get(), error.get("streamId"));
+
+                var mutation = route.mutations().getFirst();
+                assertEquals(1, route.mutations().size());
+                assertEquals("35000", mutation.change().originalValue().asText());
+                assertEquals(invalid, mutation.change().replacementValue().asText());
+                assertEquals(mutation.change().replacement(), browserFrames(page).get(7));
+                var reverted = json.readTree(mutation.change().replacement());
+                ((com.fasterxml.jackson.databind.node.ObjectNode) reverted.at("/payload/aircraft"))
+                        .set("altitude", mutation.change().originalValue());
+                assertEquals(json.readTree(mutation.frame().rawJson()), reverted);
+                if (mode == InterceptionMode.FIBONACCI_DELAY) {
+                    assertTrue(route.delayedFrames().getLast().elapsedNanos() >= Duration.ofSeconds(8).toNanos());
+                    page.screenshot(new Page.ScreenshotOptions().setFullPage(true)
+                            .setPath(java.nio.file.Path.of("target/mathematical-rejection.png")));
+                }
+                for (int index = 0; index < IDS.size(); index++) sessions.advanceTick();
+                route.await(() -> route.statistics().forwarded() == 14, Duration.ofSeconds(12));
+                assertThat(page.locator("#sequence")).hasText("14");
+                assertThat(page.locator("#aircraft-sequence")).hasText("14");
+                assertThat(page.locator("#aircraft-status")).hasAttribute("data-status", "ACTIVE");
+                assertThat(page.locator("#active")).hasText("6");
+                var after = trackFields(page);
+                assertEquals(before.get("altitude"), after.get("altitude"));
+                assertNotEquals(before.get("coordinate-x"), after.get("coordinate-x"));
+                assertTrue(pageErrors.isEmpty(), pageErrors.toString());
+                System.out.println("PHASE10_ORIGINAL " + mutation.frame().rawJson());
+                System.out.println("PHASE10_MUTATED " + mutation.change().replacement());
+                System.out.println("PHASE10_OUTCOME " + mutationId + " rejected=" + error +
+                        " before=" + before + " recovered=" + after);
+
+                if (mode == InterceptionMode.PASS_THROUGH) {
+                    page.evaluate("window.phase5Sockets[0].close(4001, 'Check mutation stream scope')");
+                    assertThat(page.locator("#reconnections")).hasText("1");
+                    assertThat(page.locator("#sequence")).hasText("1");
+                    assertNotEquals(selectedStream.get(), route.frames().getLast().metadata().streamId());
+                    for (int index = 0; index <= IDS.size(); index++) sessions.advanceTick();
+                    assertThat(page.locator("#sequence")).hasText("8");
+                    assertEquals(1, route.mutations().size());
+                }
+            }
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.activeSessions() == 0);
+    }
+
+    private static void observeDiagnostics(Page page) {
+        page.addInitScript("""
+                window.mutationDiagnostics = [];
+                document.addEventListener('radar:diagnostic', event => {
+                    if (window.mutationDiagnostics.length === 64) window.mutationDiagnostics.shift();
+                    window.mutationDiagnostics.push(event.detail);
+                });
+                """);
+    }
+
+    private static Map<String, Object> trackFields(Page page) {
+        return CanvasPixelDetector.map(page.evaluate("""
+                Object.fromEntries(['aircraft-id', 'callsign', 'altitude', 'heading', 'speed',
+                    'coordinate-x', 'coordinate-y', 'aircraft-sequence', 'aircraft-time'].map(id =>
+                    [id, document.getElementById(id).textContent]))
+                """));
     }
 
     private Page newObservedPage(BrowserContext context) {

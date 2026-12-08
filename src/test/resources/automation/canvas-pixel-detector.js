@@ -147,14 +147,14 @@
         running = true;
         let sampledPaint = null;
         function frame() {
-            if (!running) return;
+            if (!running || result) return;
             requestAnimationFrame(frame);
             const g = geometry();
             if (g.failure) {
                 lastFailure = g.failure;
                 return;
             }
-            if (!lastPaint?.streamId || sampledPaint === lastPaint || result) return;
+            if (!lastPaint?.streamId || sampledPaint === lastPaint) return;
             sampledPaint = lastPaint;
             const current = sample(g);
             if (current.failure) {

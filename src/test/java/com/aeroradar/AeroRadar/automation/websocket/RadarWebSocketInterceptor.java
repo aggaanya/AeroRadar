@@ -26,12 +26,16 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
     public static final int DEFAULT_HISTORY_LIMIT = 64;
     public static final int DEFAULT_QUEUE_CAPACITY = 64;
 
+    public record MutationRecord(InterceptedFrame frame, FrameMutationPolicy.Mutation change) {}
+
     public enum ConnectionEventType { OPENED, CLOSED }
     public enum CloseOrigin { BROWSER, SERVER, INTERCEPTOR, PAGE }
     public record ConnectionEvent(long connectionId, ConnectionEventType type, String streamId,
                                   CloseOrigin closeOrigin, Integer closeCode, long observedNanos) {}
 
     private final Page page;
+    private final FrameMutationPolicy mutationPolicy;
+    private final Deque<MutationRecord> mutations = new ArrayDeque<>();
     private final InterceptionMode mode;
     private final int queueCapacity;
     private final FibonacciDelayPolicy policy = new FibonacciDelayPolicy();
@@ -75,7 +79,13 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
 
     public RadarWebSocketInterceptor(Page page, URI dashboard, int historyLimit, Consumer<InterceptedFrame> observer,
                                     InterceptionMode mode, int queueCapacity) {
+        this(page, dashboard, historyLimit, observer, mode, queueCapacity, FrameMutationPolicy.IDENTITY);
+    }
+
+    public RadarWebSocketInterceptor(Page page, URI dashboard, int historyLimit, Consumer<InterceptedFrame> observer,
+                                    InterceptionMode mode, int queueCapacity, FrameMutationPolicy mutationPolicy) {
         URI endpoint = endpointFor(dashboard);
+        this.mutationPolicy = Objects.requireNonNull(mutationPolicy);
         if (queueCapacity < 1) throw new IllegalArgumentException("Queue capacity must be positive");
         this.mode = Objects.requireNonNull(mode);
         this.queueCapacity = queueCapacity;
@@ -137,12 +147,13 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
     }
 
     private void dispatch(Connection connection, Pending pending) {
+        var change = mutationPolicy.mutate(pending.original(), pending.metadata());
         long forwardingAt = System.nanoTime();
         try {
             if (pending.original() == null) {
                 connection.browser.send(pending.frame().binary());
             } else {
-                connection.browser.send(pending.original());
+                connection.browser.send(change == null ? pending.original() : change.replacement());
             }
         } catch (RuntimeException failure) {
             forwardingFailures++;
@@ -153,10 +164,11 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
         long latency = forwardingAt - pending.arrived();
         minLatency = Math.min(minLatency, latency);
         maxLatency = Math.max(maxLatency, latency);
-        complete(connection, pending, forwardingAt, ForwardingStatus.FORWARDED);
+        var recorded = complete(connection, pending, forwardingAt, ForwardingStatus.FORWARDED);
+        if (change != null) retain(mutations, new MutationRecord(recorded, change));
     }
 
-    private void complete(Connection connection, Pending pending, Long dispatched, ForwardingStatus status) {
+    private InterceptedFrame complete(Connection connection, Pending pending, Long dispatched, ForwardingStatus status) {
         var frame = new InterceptedFrame(pending.index(), connection.id, pending.original(), pending.metadata(),
                 pending.arrived(), dispatched, status);
         if (mode == InterceptionMode.FIBONACCI_DELAY) {
@@ -164,6 +176,7 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
                     pending.arrived() + MILLISECONDS.toNanos(pending.delayMillis()), pending.queueDepth()));
         }
         publish(frame);
+        return frame;
     }
 
     /** Pumps Playwright events and submits due FIFO heads on the Playwright owner thread. */
@@ -180,6 +193,11 @@ public final class RadarWebSocketInterceptor implements AutoCloseable {
             }
             return condition.getAsBoolean();
         }, new Page.WaitForConditionOptions().setTimeout(timeout.toMillis()));
+    }
+
+    public List<MutationRecord> mutations() {
+        checkOwner();
+        return List.copyOf(mutations);
     }
 
     public List<DelayedFrame> delayedFrames() {
