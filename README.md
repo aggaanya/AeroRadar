@@ -2,6 +2,22 @@
 
 AeroRadar is a local fictional aircraft simulation and browser automation project for Question 1 of the Frugal Testing assignment. A Spring Boot server streams six moving aircraft over WebSocket to a Canvas dashboard. The Playwright test harness uses the same application to exercise network delays, pixel-driven interaction, recovery from stale coordinates, and malformed state.
 
+## Live Demo
+
+[![Launch Live Demo](https://img.shields.io/badge/Launch_Live_Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://aeroradarfront.vercel.app)
+[![Open Render Backend](https://img.shields.io/badge/Open_Render_Backend-Render-46E3B7?style=for-the-badge&logo=render&logoColor=black)](https://aeroradar.onrender.com)
+
+| Service | URL |
+| --- | --- |
+| Frontend | [Vercel dashboard](https://aeroradarfront.vercel.app) |
+| Backend | [Spring Boot on Render](https://aeroradar.onrender.com) |
+| Health check | [Backend health](https://aeroradar.onrender.com/health) |
+| Configuration API | [Radar configuration](https://aeroradar.onrender.com/api/radar/config) |
+
+Vercel serves the static dashboard. The browser fetches configuration from the Spring Boot backend on Render over HTTPS and receives aircraft updates directly over a secure WebSocket (WSS).
+
+After inactivity, the Render Free instance may take 50 seconds or longer to start. Open the [backend health check](https://aeroradar.onrender.com/health), then reload the dashboard once it reports `UP`.
+
 ![Six active aircraft on the Canvas radar](docs/screenshots/02-active.png)
 
 ## Architecture

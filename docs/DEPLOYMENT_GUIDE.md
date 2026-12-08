@@ -10,6 +10,25 @@ flowchart LR
     Browser -->|"HTTPS /api/radar/config and WSS /ws/radar"| Render
 ```
 
+## Live production deployment
+
+| Service | URL |
+| --- | --- |
+| Vercel frontend | [Radar dashboard](https://aeroradarfront.vercel.app) |
+| Render backend | [Spring Boot service](https://aeroradar.onrender.com) |
+| Backend health check | [Health endpoint](https://aeroradar.onrender.com/health) |
+| Radar configuration API | [Configuration endpoint](https://aeroradar.onrender.com/api/radar/config) |
+
+| Platform | Environment variable | Production value |
+| --- | --- | --- |
+| Vercel | `RADAR_BACKEND_URL` | `https://aeroradar.onrender.com` |
+| Render | `FRONTEND_ORIGIN` | `https://aeroradarfront.vercel.app` |
+| Render | `SPRING_PROFILES_ACTIVE` | `production` |
+
+Use production origin URLs without trailing slashes. The dashboard loads its configuration from Render over HTTPS and opens the aircraft stream at `wss://aeroradar.onrender.com/ws/radar`.
+
+The live smoke check returned HTTP 200 for the dashboard, backend, health check, and configuration API. The accepted WSS connection returned a snapshot of six aircraft. The checklist below covers further browser interaction checks.
+
 ## Repository layout
 
 | Path | Purpose |
@@ -35,7 +54,7 @@ The pre-change suite passed 120 tests. The frontend previously derived both API 
 
 The final Maven suite passed 124 tests with zero failures, errors, or skips in 1 minute 51 seconds. The standalone assignment test passed in 36.293 seconds of Maven time. An earlier focused attempt rejected an expired pixel sample. I moved the demonstration's pointer setup before detection and kept all freshness and timing assertions.
 
-The production tests used two separate local origins and a temporary certificate. They verified exact-origin REST and WebSocket behavior, six aircraft, movement, hover, drag, tracking and reconnection. The packaged JAR honored its environment-supplied port, bound to all interfaces, exposed health and configuration, and shut down with zero sessions. The Node build copied 12 canonical assets byte-for-byte, generated a deterministic endpoint module, and rejected an insecure HTTP origin. The Docker build and smoke test passed with Temurin 21, UID 10001, an overridden internal port, healthy HTTP endpoints, and graceful shutdown with zero sessions. The first build hit an interrupted base-image transfer and succeeded after pulling that image directly. The public Render and Vercel verification checklist applies after deployment.
+The production tests used two separate local origins and a temporary certificate. They verified exact-origin REST and WebSocket behavior, six aircraft, movement, hover, drag, tracking and reconnection. The packaged JAR honored its environment-supplied port, bound to all interfaces, exposed health and configuration, and shut down with zero sessions. The Node build copied 12 canonical assets byte-for-byte, generated a deterministic endpoint module, and rejected an insecure HTTP origin. The Docker build and smoke test passed with Temurin 21, UID 10001, an overridden internal port, healthy HTTP endpoints, and graceful shutdown with zero sessions. The first build hit an interrupted base-image transfer and succeeded after pulling that image directly. Use the public verification checklist for changes to the live deployment.
 
 ## Local development
 
@@ -86,7 +105,7 @@ If `origin` already exists and points to the intended repository, skip `git remo
 | Instance type | Free |
 | Health check path | `/health` |
 | Auto-deploy | Off for manual releases, also set in the Blueprint |
-| `FRONTEND_ORIGIN` | Exact stable Vercel HTTPS origin, for example `https://aeroradar-your-project.vercel.app` |
+| `FRONTEND_ORIGIN` | `https://aeroradarfront.vercel.app` |
 | `PORT` | Render supplies `10000` by default. Spring reads the supplied value. |
 | `SPRING_PROFILES_ACTIVE` | `production` is set in the image. Keep that profile active. |
 
@@ -103,14 +122,14 @@ The build stage downloads Maven dependencies and creates the executable JAR with
 | Install command | Empty, explicitly skipped by `vercel.json` |
 | Build command | `node scripts/build-vercel.mjs` |
 | Output directory | `target/vercel` |
-| `RADAR_BACKEND_URL` | Production environment, exact Render HTTPS origin such as `https://aeroradar-backend.onrender.com` |
+| `RADAR_BACKEND_URL` | Production environment, `https://aeroradar.onrender.com` |
 
 Vercel provides the setting to Node during the build. The script copies the canonical assets and writes one public origin to `target/vercel/js/runtime-config.js`. Keep credentials out of this value. An origin change requires a new frontend build. The dashboard derives WSS from the same HTTPS origin. [Vercel build settings](https://vercel.com/docs/builds/configure-a-build) · [Environment variables](https://vercel.com/docs/environment-variables) · [Render WebSockets](https://render.com/docs/websocket)
 
-To check the generated files locally, supply a placeholder origin. This command generates an artifact without contacting Render.
+To check the generated files locally, use the production origin. The build writes it into the static artifact.
 
 ```powershell
-$env:RADAR_BACKEND_URL = "https://aeroradar-backend.onrender.com"
+$env:RADAR_BACKEND_URL = "https://aeroradar.onrender.com"
 node scripts/build-vercel.mjs
 Get-Content target/vercel/js/runtime-config.js
 Remove-Item Env:RADAR_BACKEND_URL
@@ -140,7 +159,7 @@ In a second terminal, request `http://127.0.0.1:10000/health` and `http://127.0.
 
 ## Free-tier limits and troubleshooting
 
-Render Free web services can sleep after 15 minutes without inbound traffic. A wake-up can take about a minute. Open the Render health URL before a scheduled demo and reload the Vercel page once the backend responds. Render also applies workspace quotas to instance time, bandwidth, and builds. Vercel Hobby is intended for personal, non-commercial projects and has usage limits. Check your account's applicable terms and usage before publishing. [Render Free limits](https://render.com/docs/free) · [Vercel Hobby](https://vercel.com/docs/plans/hobby)
+Render Free web services can sleep after 15 minutes without inbound traffic. After inactivity, a cold start may take 50 seconds or longer. Open the Render health URL before a scheduled demo and reload the Vercel page once the backend responds. Render also applies workspace quotas to instance time, bandwidth, and builds. Vercel Hobby is intended for personal, non-commercial projects and has usage limits. Check your account's applicable terms and usage before publishing. [Render Free limits](https://render.com/docs/free) · [Vercel Hobby](https://vercel.com/docs/plans/hobby)
 
 | Symptom | Check |
 | --- | --- |
